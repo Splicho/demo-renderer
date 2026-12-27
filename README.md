@@ -48,3 +48,5 @@ The Demo Renderer Go app is MIT licensed. Third-party components retain their ow
 The terminal uses progress bars during scanning, demo cutting, and rendering. Scan progress shows demos processed; the current Wolfcam render uses an animated activity bar because Wolfcam does not report frame progress.
 
 Before rendering, choose a batch size (20, 50, 100, all remaining, or a custom count) and a preset: 1080p 30/60, 1440p (2K) 30/60, 4K UHD 30/60, or custom width/height/fps. Outputs and resume checkpoints are kept separately by preset.
+
+The terminal menu uses [Charmbracelet Lip Gloss](https://github.com/charmbracelet/lipgloss) for its one-line hero, framed menu, and color styling.

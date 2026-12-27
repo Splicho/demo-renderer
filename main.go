@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/charmbracelet/lipgloss"
 )
 
 type Config struct {
@@ -54,6 +56,16 @@ const yellow = "\x1b[93m"
 const red = "\x1b[91m"
 const dim = "\x1b[90m"
 
+var (
+	heroStyle         = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("#28C5C5")).Padding(0, 1).Width(64)
+	heroTitleStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#65F0D0"))
+	heroSubtitleStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#9AA6B2"))
+	menuBoxStyle      = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("#38566B")).Padding(1, 2).Width(42)
+	menuNumberStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#101820")).Background(lipgloss.Color("#65F0D0")).Padding(0, 1)
+	menuItemStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("#E3E9EF"))
+	menuPromptStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#65F0D0"))
+)
+
 func main() {
 	stopCtx, _ = signal.NotifyContext(context.Background(), os.Interrupt)
 	exe, _ := os.Executable()
@@ -73,16 +85,8 @@ func main() {
 	}
 	for {
 		clear()
-		printBanner()
-		fmt.Println(dim + "Quake Live • scan, select, render, resume" + reset)
-		fmt.Println()
-		fmt.Println("  " + green + "1" + reset + "  Scan demos")
-		fmt.Println("  " + green + "2" + reset + "  Render clips")
-		fmt.Println("  " + green + "3" + reset + "  Queue and render status")
-		fmt.Println("  " + green + "4" + reset + "  Open folders")
-		fmt.Println("  " + green + "5" + reset + "  Edit settings")
-		fmt.Println("  " + green + "Q" + reset + "  Exit")
-		fmt.Print("\nChoose: ")
+		printMenu()
+		fmt.Print("\n" + menuPromptStyle.Render("Choose") + ": ")
 		s := read()
 		switch strings.ToLower(s) {
 		case "1":
@@ -102,23 +106,21 @@ func main() {
 	}
 }
 func clear() { fmt.Print("\x1b[2J\x1b[H") }
-func printBanner() {
-	art := []string{
-		` ____  _____ __  __  ___`,
-		`|  _ \| ____|  \/  |/ _ \`,
-		`| | | |  _| | |\/| | | | |`,
-		`| |_| | |___| |  | | |_| |`,
-		`|____/|_____|_|  |_|\___/`,
-		``,
-		` ____  _____ _   _ ____  _____ ____  _____ ____`,
-		`|  _ \| ____| \ | |  _ \| ____|  _ \| ____|  _ \`,
-		`| |_) |  _| |  \| | | | |  _| | |_) |  _| | |_) |`,
-		`|  _ <| |___| |\  |  _ <| |___|  _ <| |___|  _ <`,
-		`|_| \_\_____|_| \_|_| \_\_____|_| \_\_____|_| \_\`,
+func printMenu() {
+	title := lipgloss.JoinHorizontal(lipgloss.Left,
+		heroTitleStyle.Render("DEMO RENDERER"),
+		heroSubtitleStyle.Render("  /  Quake Live frag workflow"),
+	)
+	fmt.Println(heroStyle.Render(title))
+	items := []string{
+		menuNumberStyle.Render("01") + "  " + menuItemStyle.Render("Scan demos"),
+		menuNumberStyle.Render("02") + "  " + menuItemStyle.Render("Render clips"),
+		menuNumberStyle.Render("03") + "  " + menuItemStyle.Render("Queue and render status"),
+		menuNumberStyle.Render("04") + "  " + menuItemStyle.Render("Open folders"),
+		menuNumberStyle.Render("05") + "  " + menuItemStyle.Render("Edit settings"),
+		menuNumberStyle.Render(" Q ") + "  " + menuItemStyle.Render("Exit"),
 	}
-	for _, line := range art {
-		fmt.Println(cyan + line + reset)
-	}
+	fmt.Println(menuBoxStyle.Render(strings.Join(items, "\n")))
 }
 func progressBar(done, total, width int) string {
 	if total < 1 {
