@@ -73,7 +73,8 @@ func main() {
 	}
 	for {
 		clear()
-		fmt.Println(cyan + "DEMO RENDERER" + reset + "  " + dim + "Quake Live • scan, select, render, resume" + reset)
+		printBanner()
+		fmt.Println(dim + "Quake Live • scan, select, render, resume" + reset)
 		fmt.Println()
 		fmt.Println("  " + green + "1" + reset + "  Scan demos")
 		fmt.Println("  " + green + "2" + reset + "  Render clips")
@@ -100,7 +101,48 @@ func main() {
 		pause()
 	}
 }
-func clear()       { fmt.Print("\x1b[2J\x1b[H") }
+func clear() { fmt.Print("\x1b[2J\x1b[H") }
+func printBanner() {
+	art := []string{
+		` ____  _____ __  __  ___`,
+		`|  _ \| ____|  \/  |/ _ \`,
+		`| | | |  _| | |\/| | | | |`,
+		`| |_| | |___| |  | | |_| |`,
+		`|____/|_____|_|  |_|\___/`,
+		``,
+		` ____  _____ _   _ ____  _____ ____  _____ ____`,
+		`|  _ \| ____| \ | |  _ \| ____|  _ \| ____|  _ \`,
+		`| |_) |  _| |  \| | | | |  _| | |_) |  _| | |_) |`,
+		`|  _ <| |___| |\  |  _ <| |___|  _ <| |___|  _ <`,
+		`|_| \_\_____|_| \_|_| \_\_____|_| \_\_____|_| \_\`,
+	}
+	for _, line := range art {
+		fmt.Println(cyan + line + reset)
+	}
+}
+func progressBar(done, total, width int) string {
+	if total < 1 {
+		total = 1
+	}
+	if done < 0 {
+		done = 0
+	}
+	if done > total {
+		done = total
+	}
+	filled := done * width / total
+	return "[" + green + strings.Repeat("#", filled) + dim + strings.Repeat("-", width-filled) + reset + "]"
+}
+func movingBar(pos, width, segment int) string {
+	if width < 1 {
+		return "[]"
+	}
+	if segment > width {
+		segment = width
+	}
+	start := pos % (width - segment + 1)
+	return "[" + dim + strings.Repeat("-", start) + cyan + strings.Repeat("#", segment) + dim + strings.Repeat("-", width-start-segment) + reset + "]"
+}
 func read() string { s, _ := stdin.ReadString('\n'); return strings.TrimSpace(s) }
 func pause()       { fmt.Print("\nPress Enter to return to menu..."); read() }
 func loadConfig() error {
@@ -191,7 +233,7 @@ func scan() {
 		return
 	}
 	raw := filepath.Join(root, "scan_events.csv")
-	fmt.Println("Scanning demos...")
+	fmt.Printf("%sScanning demos %s starting...%s\n", cyan, movingBar(0, 24, 5), reset)
 	cmd := exec.Command(scanner, cfg.DemoFolder, raw)
 	stdout, _ := cmd.StdoutPipe()
 	stderr, _ := cmd.StderrPipe()
@@ -208,14 +250,15 @@ func scan() {
 			if len(p) == 3 {
 				a, _ := strconv.Atoi(p[1])
 				b, _ := strconv.Atoi(p[2])
-				fmt.Printf("\r%sScanning %d / %d demos%s", cyan, a, b, reset)
+				pct := 100 * a / max(1, b)
+				fmt.Printf("\r%sScan %s %3d%%  %d/%d demos%s", cyan, progressBar(a, b, 24), pct, a, b, reset)
 			}
 		} else if strings.Contains(line, "parse warning") {
 			fmt.Println("\n" + yellow + line + reset)
 		}
 	}
 	e := cmd.Wait()
-	fmt.Println()
+	fmt.Print("\r\x1b[2K")
 	if e != nil {
 		fmt.Println(red + "Scan failed: " + e.Error() + reset)
 		return
@@ -357,6 +400,7 @@ func render() {
 		if s.Done[key] != "" {
 			continue
 		}
+		fmt.Printf("\r%sQueue %s %d/%d clips complete%s\n", cyan, progressBar(done, len(items), 24), done, len(items), reset)
 		src := c.Demo
 		if !filepath.IsAbs(src) {
 			src = filepath.Join(cfg.DemoFolder, src)
@@ -373,6 +417,7 @@ func render() {
 		out := filepath.Join(root, "rendered", name+".mp4")
 		if info, x := os.Stat(out); x == nil && info.Size() > 100000 {
 			s.Done[key] = out
+			done++
 			_ = saveState(s)
 			continue
 		}
@@ -380,7 +425,7 @@ func render() {
 		cutDir := filepath.Join(root, "candidate_demos")
 		cutBase := name + ".dm_91"
 		args := []string{"t", "-o=" + cutDir, "-s=" + fmt.Sprintf("%.3f", c.Start), "-e=" + fmt.Sprintf("%.3f", c.End), src}
-		if x := exec.Command(cutter, args...).Run(); x != nil {
+		if x := runWithLoadingBar("Cutting demo", func() error { return exec.Command(cutter, args...).Run() }); x != nil {
 			fmt.Println(red + "Cut failed: " + x.Error() + reset)
 			logFailure(name, x)
 			continue
@@ -401,13 +446,34 @@ func render() {
 			continue
 		}
 		s.Done[key] = out
+		done++
 		if x := saveState(s); x != nil {
 			fmt.Println(red + "Could not save resume state: " + x.Error() + reset)
 			return
 		}
 		fmt.Println(green + "Saved " + out + reset)
 	}
+	fmt.Printf("%sQueue %s %d/%d clips complete%s\n", green, progressBar(done, len(items), 24), done, len(items), reset)
 	fmt.Println(green + "Render queue finished. Completed items will be skipped next time." + reset)
+}
+func runWithLoadingBar(label string, work func() error) error {
+	started := time.Now()
+	result := make(chan error, 1)
+	go func() { result <- work() }()
+	ticker := time.NewTicker(120 * time.Millisecond)
+	defer ticker.Stop()
+	position := 0
+	fmt.Printf("%s%s %s 0s%s", dim, label, movingBar(position, 24, 5), reset)
+	for {
+		select {
+		case err := <-result:
+			fmt.Print("\r\x1b[2K")
+			return err
+		case <-ticker.C:
+			position++
+			fmt.Printf("\r%s%s %s %s%s", dim, label, movingBar(position, 24, 5), time.Since(started).Round(time.Second), reset)
+		}
+	}
 }
 func findNewestCut(dir string) string {
 	xs, _ := filepath.Glob(filepath.Join(dir, "*_CUT_*.dm_91"))
@@ -462,7 +528,7 @@ func renderOne(wolf, cut, name, out string) error {
 		env = append(env, "PATH="+cfg.FFmpegDir+";"+os.Getenv("PATH"))
 	}
 	cmd.Env = env
-	fmt.Print(dim + "Wolfcam is rendering in the background (audio output disabled)... " + reset)
+	fmt.Printf("%sWolfcam rendering silently %s 0s%s", dim, movingBar(0, 24, 5), reset)
 	start := time.Now()
 	if e := cmd.Start(); e != nil {
 		return e
@@ -474,7 +540,7 @@ func renderOne(wolf, cut, name, out string) error {
 	for {
 		select {
 		case e := <-wait:
-			fmt.Printf("done in %s\n", time.Since(start).Round(time.Second))
+			fmt.Printf("\r\x1b[2K%sWolfcam render finished in %s%s\n", dim, time.Since(start).Round(time.Second), reset)
 			if e != nil {
 				return e
 			}
@@ -484,7 +550,7 @@ func renderOne(wolf, cut, name, out string) error {
 			}
 			return copyFile(video, out)
 		case <-ticker.C:
-			fmt.Printf("\r%sRendering %s • %s%s", dim, name, time.Since(start).Round(time.Second), reset)
+			fmt.Printf("\r%sWolfcam rendering silently %s %s%s", dim, movingBar(int(time.Since(start).Seconds()), 24, 5), time.Since(start).Round(time.Second), reset)
 		}
 	}
 }

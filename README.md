@@ -44,3 +44,5 @@ go build -o demo-renderer.exe .
 - Quake Live demo format and game assets are © their respective owners; they are not included in this repository.
 
 The Demo Renderer Go app is MIT licensed. Third-party components retain their own licenses; see `THIRD_PARTY_NOTICES.txt`.
+
+The terminal uses progress bars during scanning, demo cutting, and rendering. Scan progress shows demos processed; the current Wolfcam render uses an animated activity bar because Wolfcam does not report frame progress.
