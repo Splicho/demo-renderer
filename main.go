@@ -834,8 +834,31 @@ func renderOne(wolf, cut, out string, seconds int) error {
 	for {
 		select {
 		case err := <-wait:
-			if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			var exit *exec.ExitError
+			crashed := errors.As(err, &exit) && uint32(exit.ExitCode()) == 0xc0000005
+			if err != nil && !crashed {
 				return fail(err.Error())
+			}
+			if crashed {
+				// FFmpeg can still be writing the MP4 trailer when Wolfcam exits.
+				deadline := time.Now().Add(15 * time.Second)
+				for {
+					log, _ := os.ReadFile(logPath)
+					if strings.Contains(string(log), "Lsize=") {
+						break
+					}
+					if time.Now().After(deadline) {
+						return fail("Wolfcam crashed before FFmpeg confirmed completion")
+					}
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-time.After(300 * time.Millisecond):
+					}
+				}
 			}
 			info, x := os.Stat(video)
 			if x != nil || info.Size() < 100000 {
@@ -846,13 +869,14 @@ func renderOne(wolf, cut, out string, seconds int) error {
 				probe = filepath.Join(cfg.FFmpegDir, probe)
 			}
 			if path, err := exec.LookPath(probe); err == nil {
-				probeCtx, stopProbe := context.WithTimeout(ctx, 15*time.Second)
-				defer stopProbe()
-				raw, err := exec.CommandContext(probeCtx, path, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", video).Output()
-				duration, parseErr := strconv.ParseFloat(strings.TrimSpace(string(raw)), 64)
-				if err != nil || parseErr != nil || duration <= 0 || duration > float64(seconds+3) {
-					return fail("Cannot verify MP4 duration or clip is too long")
+				if e := checkClip(ctx, path, video, seconds, crashed); e != nil {
+					return fail(e.Error())
 				}
+			} else if crashed {
+				return fail("Wolfcam crashed and ffprobe is required to recover the clip")
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
 			tmp := out + ".part"
 			defer os.Remove(tmp)
@@ -863,7 +887,12 @@ func renderOne(wolf, cut, out string, seconds int) error {
 				return x
 			}
 			os.Remove(video)
-			os.Remove(logPath)
+			if crashed {
+				logFailure(name, fmt.Errorf("Recovered %s after Wolfcam exit 0xc0000005. Log: %s", out, logPath))
+				fmt.Println("\r\x1b[2K" + yellow + "Wolfcam exited with 0xc0000005. Recovered the completed MP4." + reset)
+			} else {
+				os.Remove(logPath)
+			}
 			return nil
 		case <-ticker.C:
 			data, _ := os.ReadFile(logPath)
@@ -966,4 +995,49 @@ func editSettings() {
 		return
 	}
 	fmt.Println(green + "Settings reloaded." + reset)
+}
+
+func checkClip(ctx context.Context, path, video string, seconds int, strict bool) error {
+	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	raw, err := exec.CommandContext(probeCtx, path, "-v", "error", "-show_entries", "stream=codec_name,width,height,avg_frame_rate,duration,nb_frames", "-of", "json", video).Output()
+	var data struct {
+		Streams []struct {
+			Codec         string `json:"codec_name"`
+			Width, Height int
+			Rate          string `json:"avg_frame_rate"`
+			Duration      string
+			Frames        string `json:"nb_frames"`
+		}
+	}
+	if err != nil || json.Unmarshal(raw, &data) != nil {
+		return errors.New("Cannot inspect the MP4 with ffprobe")
+	}
+	picture, sound := false, false
+	for _, stream := range data.Streams {
+		duration, e := strconv.ParseFloat(stream.Duration, 64)
+		if e != nil || !(duration > 0 && duration <= float64(seconds+3)) {
+			continue
+		}
+		if strict && math.Abs(duration-float64(seconds)) > 0.5 {
+			continue
+		}
+		if stream.Codec == "aac" {
+			sound = true
+		}
+		if stream.Codec != "h264" {
+			continue
+		}
+		if strict {
+			frames, _ := strconv.Atoi(stream.Frames)
+			if stream.Width != cfg.Width || stream.Height != cfg.Height || stream.Rate != fmt.Sprintf("%d/1", cfg.FPS) || math.Abs(float64(frames)-duration*float64(cfg.FPS)) > 1 {
+				continue
+			}
+		}
+		picture = true
+	}
+	if !picture || (strict && !sound) {
+		return errors.New("MP4 did not pass clip validation. Leaving this clip pending")
+	}
+	return nil
 }
