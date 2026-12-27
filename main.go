@@ -79,7 +79,7 @@ type menuModel struct {
 
 var menuItems = []menuItem{
 	{"Scan demos", "Find double rails, flick rails, mid-airs and more."},
-	{"Render clips", "Choose a batch size and render preset, then resume anytime."},
+	{"Render clips", "Choose a preset, color or color + depth, and batch size."},
 	{"Queue and render status", "Review candidate count and completed render progress."},
 	{"Open folders", "Open the candidate, rendered, and log folders."},
 	{"Edit settings", "Update Quake Live, WolfcamQL, and FFmpeg paths."},
@@ -242,10 +242,43 @@ func renderKey(c Candidate) string {
 	}
 	return fmt.Sprintf("%d@%dx%d@%dfps", rank, cfg.Width, cfg.Height, cfg.FPS)
 }
-func renderOutputDir() string {
+func layerKey(c Candidate, depth bool) string {
+	key := renderKey(c)
+	if depth {
+		return key + "@depth"
+	}
+	return key
+}
+func depthFile(color string) string { return strings.TrimSuffix(color, ".mp4") + "-depth.mp4" }
+func complete(s State, c Candidate, depth bool) bool {
+	output := s.Done[layerKey(c, depth)]
+	if output == "" {
+		return false
+	}
+	if !depth {
+		return true
+	}
+	for _, file := range []string{output, depthFile(output)} {
+		if info, err := os.Stat(file); err != nil || info.Size() == 0 {
+			return false
+		}
+	}
+	return true
+}
+func probeTool() (string, error) {
+	path := "ffprobe.exe"
+	if cfg.FFmpegDir != "" {
+		path = filepath.Join(cfg.FFmpegDir, path)
+	}
+	return exec.LookPath(path)
+}
+func renderOutputDir(depth bool) string {
 	dir := filepath.Join(root, "rendered")
 	if cfg.Width != 2560 || cfg.Height != 1440 || cfg.FPS != 60 {
 		dir = filepath.Join(dir, fmt.Sprintf("%dx%d_%dfps", cfg.Width, cfg.Height, cfg.FPS))
+	}
+	if depth {
+		dir = filepath.Join(dir, "with-depth")
 	}
 	_ = os.MkdirAll(dir, 0755)
 	return dir
@@ -477,14 +510,6 @@ func scan() {
 			selected[f.key] = true
 		}
 	}
-	query := ""
-	if selected["CHAT"] {
-		fmt.Print("Chat contains (blank cancels): ")
-		query = read()
-		if query == "" {
-			return
-		}
-	}
 	scanner := filepath.Join(root, cfg.Scanner)
 	if _, e := os.Stat(scanner); e != nil {
 		fmt.Println(red + "Scanner missing: " + scanner + reset)
@@ -493,7 +518,7 @@ func scan() {
 	raw := filepath.Join(root, "scan_events.csv")
 	scanCtx, cancelScan := context.WithCancel(context.Background())
 	defer cancelScan()
-	cmd := exec.CommandContext(scanCtx, scanner, cfg.DemoFolder, raw, strings.Join(keys, ","), query)
+	cmd := exec.CommandContext(scanCtx, scanner, cfg.DemoFolder, raw, strings.Join(keys, ","))
 	stdout, _ := cmd.StdoutPipe()
 	stderr, _ := cmd.StderrPipe()
 	if e := cmd.Start(); e != nil {
@@ -596,9 +621,7 @@ func readEvents(file string, selected map[string]bool) ([]Candidate, error) {
 		end, _ := strconv.ParseFloat(get(row, "EndServerTimeMs"), 64)
 		kills, _ := strconv.Atoi(get(row, "Kills"))
 		a, b := ms/1000-5, ms/1000+5
-		if cat == "MATCH" {
-			a, b = start/1000, end/1000
-		} else if cat != "AIR_ROCKET" && cat != "POV_KILL" && cat != "KILL_SEQUENCE" {
+		if cat != "AIR_ROCKET" && cat != "POV_KILL" && cat != "KILL_SEQUENCE" {
 			a, b = start/1000-5, end/1000+5
 		} else if cat == "KILL_SEQUENCE" {
 			a = start/1000 - 5
@@ -692,9 +715,24 @@ func render() {
 	if !chooseRenderPreset() {
 		return
 	}
+	fmt.Println("\nRender layers\n  1  Color only (default)\n  2  Color + depth map (two MP4s)")
+	fmt.Print("Choice [1]: ")
+	depth := false
+	switch strings.ToLower(read()) {
+	case "", "1", "n", "no":
+	case "2", "y", "yes":
+		depth = true
+		if _, err := probeTool(); err != nil {
+			fmt.Println(red + "Depth rendering requires ffprobe alongside FFmpeg." + reset)
+			return
+		}
+	default:
+		return
+	}
+	outputDir := renderOutputDir(depth)
 	done := 0
 	for _, c := range items {
-		if s.Done[renderKey(c)] != "" {
+		if complete(s, c, depth) {
 			done++
 		}
 	}
@@ -707,7 +745,7 @@ func render() {
 	if batchSize < 1 {
 		return
 	}
-	fmt.Printf("\nQueue: %d clips • completed at this preset: %d • this run: %d • output: %s\nPress Ctrl+C to stop; completed clips stay checkpointed. Enter to start: ", len(items), done, batchSize, renderOutputDir())
+	fmt.Printf("\nQueue: %d clips • completed at this preset: %d • this run: %d • output: %s\nPress Ctrl+C to stop; completed clips stay checkpointed. Enter to start: ", len(items), done, batchSize, outputDir)
 	read()
 	attempted := 0
 	for i, c := range items {
@@ -718,8 +756,8 @@ func render() {
 			fmt.Println(yellow + "Stopped. Current clip remains pending; rerun Render Clips to resume." + reset)
 			return
 		}
-		key := renderKey(c)
-		if s.Done[key] != "" {
+		key := layerKey(c, depth)
+		if complete(s, c, depth) {
 			continue
 		}
 		fmt.Printf("\r%sQueue %s %d/%d clips complete%s\n", cyan, progressBar(done, len(items), 48), done, len(items), reset)
@@ -739,8 +777,8 @@ func render() {
 		if c.ID != "" {
 			name = fmt.Sprintf("%s_%s", safe(c.ID), slug)
 		}
-		out := filepath.Join(renderOutputDir(), name+".mp4")
-		if info, x := os.Stat(out); x == nil && info.Size() > 100000 {
+		out := filepath.Join(outputDir, name+".mp4")
+		if info, x := os.Stat(out); !depth && x == nil && info.Size() > 100000 {
 			s.Done[key] = out
 			done++
 			_ = saveState(s)
@@ -774,7 +812,7 @@ func render() {
 			logFailure(name, x)
 			return
 		}
-		if x := renderOne(wolf, dest, out, end-start); x != nil {
+		if x := renderOne(wolf, dest, out, end-start, depth); x != nil {
 			if stopCtx.Err() != nil {
 				fmt.Println("Stopped. Clip remains pending.")
 				return
@@ -790,6 +828,9 @@ func render() {
 			return
 		}
 		fmt.Println(green + "Saved " + out + reset)
+		if depth {
+			fmt.Println(green + "Depth " + depthFile(out) + reset)
+		}
 	}
 	fmt.Printf("%sQueue %s %d/%d clips complete%s\n", green, progressBar(done, len(items), 48), done, len(items), reset)
 	fmt.Println(green + "Render queue finished. Completed items will be skipped next time." + reset)
@@ -813,7 +854,7 @@ func runWithLoadingBar(label string, work func() error) error {
 		}
 	}
 }
-func renderOne(wolf, cut, out string, seconds int) error {
+func renderOne(wolf, cut, out string, seconds int, depth bool) error {
 	name := fmt.Sprintf("dr_%x", time.Now().UnixNano())
 	demoDir := filepath.Join(cfg.WolfcamFolder, "wolfcam-ql", "demos")
 	videoDir := filepath.Join(cfg.WolfcamFolder, "videos")
@@ -826,6 +867,8 @@ func renderOne(wolf, cut, out string, seconds int) error {
 	defer os.Remove(stage)
 	video := filepath.Join(videoDir, name+".mp4")
 	logPath := filepath.Join(videoDir, name+"-ffmpeg.log")
+	depthLog := filepath.Join(videoDir, name+"-depth-ffmpeg.log")
+	depthVideo := depthFile(video)
 	commands := filepath.Join(cfg.WolfcamFolder, "wolfcam-ql", "commandsRecord.cfg")
 	old, oldErr := os.ReadFile(commands)
 	if oldErr != nil && !os.IsNotExist(oldErr) {
@@ -838,7 +881,11 @@ func renderOne(wolf, cut, out string, seconds int) error {
 			_ = os.Remove(commands)
 		}
 	}()
-	cfgText := fmt.Sprintf("seekclock 0:00;\nset cl_aviFrameRate %d;\nset cl_aviNoAudioHWOutput 1;\nset cl_aviAllowLargeFiles 1;\nset mme_saveDepth 0;\nset cl_aviPipeExtension mp4;\nset cl_aviPipeCommand \"-y -stats -c:v libx264 -preset medium -crf %d -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart\";\nvideo name %s pipe;\n", cfg.FPS, cfg.CRF, name)
+	depthMode := 0
+	if depth {
+		depthMode = 1
+	}
+	cfgText := fmt.Sprintf("seekclock 0:00;\nset cl_aviFrameRate %d;\nset cl_aviNoAudioHWOutput 1;\nset cl_aviAllowLargeFiles 1;\nset mme_saveDepth %d;\nset cl_aviPipeExtension mp4;\nset cl_aviPipeCommand \"-y -stats -c:v libx264 -preset medium -crf %d -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart\";\nvideo name %s pipe;\n", cfg.FPS, depthMode, cfg.CRF, name)
 	if e := os.WriteFile(commands, []byte(cfgText), 0644); e != nil {
 		return e
 	}
@@ -881,16 +928,21 @@ func renderOne(wolf, cut, out string, seconds int) error {
 			if err != nil && !crashed {
 				return fail(err.Error())
 			}
-			if crashed {
+			if crashed || depth {
 				// FFmpeg can still be writing the MP4 trailer when Wolfcam exits.
 				deadline := time.Now().Add(15 * time.Second)
 				for {
 					log, _ := os.ReadFile(logPath)
-					if strings.Contains(string(log), "Lsize=") {
+					finished := strings.Contains(string(log), "Lsize=")
+					if depth {
+						second, _ := os.ReadFile(depthLog)
+						finished = finished && strings.Contains(string(second), "Lsize=")
+					}
+					if finished {
 						break
 					}
 					if time.Now().After(deadline) {
-						return fail("Wolfcam crashed before FFmpeg confirmed completion")
+						return fail("FFmpeg did not confirm completion of all requested layers")
 					}
 					select {
 					case <-ctx.Done():
@@ -903,16 +955,19 @@ func renderOne(wolf, cut, out string, seconds int) error {
 			if x != nil || info.Size() < 100000 {
 				return fail("Wolfcam produced no usable MP4")
 			}
-			probe := "ffprobe.exe"
-			if cfg.FFmpegDir != "" {
-				probe = filepath.Join(cfg.FFmpegDir, probe)
-			}
-			if path, err := exec.LookPath(probe); err == nil {
-				if e := checkClip(ctx, path, video, seconds, crashed); e != nil {
+			if path, err := probeTool(); err == nil {
+				frames, e := checkClip(ctx, path, video, seconds, crashed || depth, true)
+				if e != nil {
 					return fail(e.Error())
 				}
-			} else if crashed {
-				return fail("Wolfcam crashed and ffprobe is required to recover the clip")
+				if depth {
+					other, e := checkClip(ctx, path, depthVideo, seconds, true, false)
+					if e != nil || frames != other {
+						return fail("Missing or mismatched depth layer. Check " + depthLog)
+					}
+				}
+			} else if crashed || depth {
+				return fail("ffprobe required to validate this render")
 			}
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -922,10 +977,27 @@ func renderOne(wolf, cut, out string, seconds int) error {
 			if x = copyFile(video, tmp); x != nil {
 				return x
 			}
+			if depth {
+				layer := depthFile(out)
+				partial := layer + ".part"
+				defer os.Remove(partial)
+				if x = copyFile(depthVideo, partial); x != nil {
+					return x
+				}
+				if x = os.Rename(partial, layer); x != nil {
+					return x
+				}
+			}
 			if x = os.Rename(tmp, out); x != nil {
 				return x
 			}
 			os.Remove(video)
+			if depth {
+				os.Remove(depthVideo)
+				if !crashed {
+					os.Remove(depthLog)
+				}
+			}
 			if crashed {
 				logFailure(name, fmt.Errorf("Recovered %s after Wolfcam exit 0xc0000005. Log: %s", out, logPath))
 				fmt.Println("\r\x1b[2K" + yellow + "Wolfcam exited with 0xc0000005. Recovered the completed MP4." + reset)
@@ -937,6 +1009,13 @@ func renderOne(wolf, cut, out string, seconds int) error {
 			data, _ := os.ReadFile(logPath)
 			log := string(data)
 			reason := ""
+			if depth {
+				second, _ := os.ReadFile(depthLog)
+				layerLog := string(second)
+				if strings.Contains(layerLog, "Conversion failed!") || strings.Contains(layerLog, "Unknown encoder") || strings.Contains(layerLog, "Error opening output") {
+					reason = "Depth encoding failed. Check " + depthLog
+				}
+			}
 			if strings.Contains(log, "experimental codecs are not enabled") {
 				reason = "FFmpeg rejected AAC. Set ffmpeg_dir to a modern FFmpeg installation"
 			} else if strings.Contains(log, "Conversion failed!") || strings.Contains(log, "Unknown encoder") || strings.Contains(log, "Error opening output") {
@@ -1017,13 +1096,17 @@ func status() {
 		return
 	}
 	s := loadState()
+	paired := 0
 	done := 0
 	for _, c := range items {
-		if s.Done[renderKey(c)] != "" {
+		if complete(s, c, true) {
+			paired++
+		}
+		if complete(s, c, false) {
 			done++
 		}
 	}
-	fmt.Printf("Queue: %d candidates\nRendered: %d\nRemaining: %d\n", len(items), done, len(items)-done)
+	fmt.Printf("Queue: %d candidates\nColor only: %d complete, %d remaining\nColor + depth: %d complete, %d remaining\n", len(items), done, len(items)-done, paired, len(items)-paired)
 	fmt.Println("Queue file: " + queuePath())
 	fmt.Println("Completed MP4s: " + filepath.Join(root, "rendered"))
 	fmt.Println("Cut demos: " + filepath.Join(root, "candidate_demos"))
@@ -1042,7 +1125,7 @@ func editSettings() {
 	fmt.Println(green + "Settings reloaded." + reset)
 }
 
-func checkClip(ctx context.Context, path, video string, seconds int, strict bool) error {
+func checkClip(ctx context.Context, path, video string, seconds int, strict, requireAudio bool) (int, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	raw, err := exec.CommandContext(probeCtx, path, "-v", "error", "-show_entries", "stream=codec_name,width,height,avg_frame_rate,duration,nb_frames", "-of", "json", video).Output()
@@ -1056,8 +1139,9 @@ func checkClip(ctx context.Context, path, video string, seconds int, strict bool
 		}
 	}
 	if err != nil || json.Unmarshal(raw, &data) != nil {
-		return errors.New("Cannot inspect the MP4 with ffprobe")
+		return 0, errors.New("Cannot inspect the MP4 with ffprobe")
 	}
+	count := 0
 	picture, sound := false, false
 	for _, stream := range data.Streams {
 		duration, e := strconv.ParseFloat(stream.Duration, 64)
@@ -1079,22 +1163,21 @@ func checkClip(ctx context.Context, path, video string, seconds int, strict bool
 				continue
 			}
 		}
+		count, _ = strconv.Atoi(stream.Frames)
 		picture = true
 	}
-	if !picture || (strict && !sound) {
-		return errors.New("MP4 did not pass clip validation. Leaving this clip pending")
+	if !picture || (strict && (count < 1 || (requireAudio && !sound))) {
+		return 0, errors.New("MP4 did not pass clip validation. Leaving this clip pending")
 	}
-	return nil
+	return count, nil
 }
 
-var filters = []struct{ key, label string }{
+var filters = [...]struct{ key, label string }{
 	{"MULTI_FRAG_RAIL", "Double rails / multi-rails    2+ kills in one shot"},
 	{"FLICK_RAIL", "Flick rails                  30° and 600°/s"},
 	{"MID_AIR", "Mid-air frags                Rocket, grenade, BFG"},
 	{"FRAG_RUN", "Frag sequences               4+ kills, up to 4s apart"},
 	{"FLAG_CAPTURE", "Flag captures                Pickup through capture"},
-	{"CHAT", "Chat search                  Public and team chat"},
-	{"MATCH", "Full matches                 Entire match, long renders"},
 	{"KILL_SEQUENCE", "Quick multi-kills            2+ kills, up to 3.5s apart"},
 	{"AIR_ROCKET", "Airborne rockets             Includes splash kills"},
 	{"POV_KILL", "Every POV kill               Large queue"},
@@ -1102,7 +1185,7 @@ var filters = []struct{ key, label string }{
 
 type picker struct {
 	cursor, width, height int
-	checked               [10]bool
+	checked               [len(filters)]bool
 	confirmed             bool
 }
 
@@ -1126,7 +1209,7 @@ func (m picker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.checked[i] = true
 			}
 		case "x":
-			m.checked = [10]bool{}
+			m.checked = [len(filters)]bool{}
 		case "enter":
 			for _, on := range m.checked {
 				if on {
@@ -1141,7 +1224,7 @@ func (m picker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m picker) View() string {
 	rows := []string{uiTitleStyle.Render("SCAN DEMOS   /   UDT PATTERNS")}
 	for i, f := range filters {
-		if i == 7 {
+		if i == 5 {
 			rows = append(rows, uiTitleStyle.Render("EXTRA FILTERS"))
 		}
 		mark := "[ ] "

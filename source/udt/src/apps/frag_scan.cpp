@@ -159,15 +159,6 @@ int main(int argc,char** argv) {
     udtFlagCapturePatternArg capture = {};
     capture.MaxCarryTimeMs = 1200000;
     capture.AllowBaseToBase = capture.AllowMissingToBase = 1;
-    udtMatchPatternArg match = {};
-    udtChatPatternRule rule = {};
-    rule.Pattern = argc>4 ? argv[4] : "";
-    rule.ChatOperator = udtChatOperator::Contains;
-    rule.IgnoreColorCodes = rule.SearchTeamChat = 1;
-    udtChatPatternArg chat = {};
-    chat.Rules = &rule;
-    chat.RuleCount = 1;
-    if(wants("CHAT") && !*rule.Pattern) return 7;
     udtPatternInfo patterns[udtPatternType::Count] = {};
     const char* names[udtPatternType::Count] = {};
     udtPatternSearchArg search = {};
@@ -186,8 +177,6 @@ int main(int argc,char** argv) {
     add(udtPatternType::FragSequences,"FRAG_RUN",&run);
     add(udtPatternType::MidAirFrags,"MID_AIR",&air);
     add(udtPatternType::FlagCaptures,"FLAG_CAPTURE",&capture);
-    add(udtPatternType::Matches,"MATCH",&match);
-    add(udtPatternType::Chat,"CHAT",&chat);
     for(size_t base=0;base<files.size();) {
         const char* paths[32]={};
         s32 errors[32]={};
@@ -215,8 +204,8 @@ int main(int argc,char** argv) {
                 if(hit.DemoInputIndex>=count) return 9;
                 for(u32 t=0;t<udtPatternType::Count;++t){
                     if(!names[t] || !(hit.Patterns & UDT_BIT(t))) continue;
-                    // Undo required search padding. Matches have their own time bounds.
-                    const s32 pad=t==udtPatternType::Matches?0:1000;
+                    // Undo required search padding.
+                    const s32 pad=1000;
                     const s32 start=hit.StartTimeMs+pad, end=hit.EndTimeMs-pad;
                     const bool rail=t==udtPatternType::MultiFragRails || t==udtPatternType::FlickRailFrags;
                     Emit(paths[hit.DemoInputIndex],hit.GameStateIndex,end,start,end,names[t],
