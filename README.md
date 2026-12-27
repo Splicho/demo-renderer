@@ -21,7 +21,7 @@ The menu offers:
 - Windows 10 or 11.
 - Quake Live demo files, normally `.dm_91`.
 - WolfcamQL installed.
-- FFmpeg available in the configured `ffmpeg_dir` or on PATH.
+- A recent FFmpeg build with libx264 and AAC available in the configured `ffmpeg_dir` or on PATH.
 - Go 1.24.2 or newer is only required to build from source.
 
 On first run, the app creates a local `config.json` from built-in defaults. Edit it from the menu if your paths differ. `config.example.json` shows the available settings. Default output is 2560×1440 at 60 fps, H.264 CRF 18. Wolfcam runs hidden with audio device output disabled.
@@ -32,7 +32,7 @@ Choose 20, 50, 100, all remaining clips, or a custom count. Presets include 1080
 
 ## Progress and resuming
 
-Scanning now uses a centered Bubble Tea screen with a live Charmbracelet Bubbles progress bar. Queue progress uses the same component. Demo cutting uses an animated loading bar, and the active Wolfcam render uses an animated activity bar because Wolfcam does not report frame progress. Press Ctrl+C to stop a render batch. Completed clips stay checkpointed in `state.json`.
+Scanning now uses a centered Bubble Tea screen with a live Charmbracelet Bubbles progress bar. Queue progress uses the same component. Demo cutting uses an animated loading bar, and the render bar compares FFmpeg frame counts with the requested duration. Elapsed time includes loading and encoding. The batch pauses on encoder errors or two minutes without new frames or file growth. Older installations should update `ffmpeg_dir` if it points to the 2013 Wolf Whisperer encoder. Press Ctrl+C to stop a render batch. Completed clips stay checkpointed in `state.json`.
 
 ## Candidate limits
 

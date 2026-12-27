@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -156,7 +157,7 @@ func runMenu() (string, error) {
 }
 
 func main() {
-	stopCtx, _ = signal.NotifyContext(context.Background(), os.Interrupt)
+
 	exe, _ := os.Executable()
 	root = filepath.Dir(exe)
 	if _, e := os.Stat(filepath.Join(root, "config.json")); e != nil {
@@ -328,7 +329,7 @@ func loadConfig() error {
 	path := filepath.Join(root, "config.json")
 	b, e := os.ReadFile(path)
 	if errors.Is(e, os.ErrNotExist) {
-		cfg = Config{DemoFolder: `C:\Program Files (x86)\Steam\steamapps\common\Quake Live\baseq3\demos`, WolfcamFolder: `E:\Wolf Whisperer\WolfcamQL`, FFmpegDir: `E:\Wolf Whisperer\Stuff\FFmpeg`, Scanner: `tools\frag_scan.exe`, Cutter: `tools\UDT_cutter.exe`, Width: 2560, Height: 1440, FPS: 60, CRF: 18}
+		cfg = Config{DemoFolder: `C:\Program Files (x86)\Steam\steamapps\common\Quake Live\baseq3\demos`, WolfcamFolder: `E:\Wolf Whisperer\WolfcamQL`, FFmpegDir: "", Scanner: `tools\frag_scan.exe`, Cutter: `tools\UDT_cutter.exe`, Width: 2560, Height: 1440, FPS: 60, CRF: 18}
 		return saveConfig()
 	}
 	if e != nil {
@@ -629,6 +630,9 @@ func saveState(s State) error {
 	return os.Rename(tmp, statePath())
 }
 func render() {
+	var stop context.CancelFunc
+	stopCtx, stop = signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
 	items, e := loadQueue()
 	if e != nil {
 		fmt.Println(yellow + "No queue yet. Choose Scan first." + reset)
@@ -706,27 +710,39 @@ func render() {
 		attempted++
 		fmt.Printf("\n%s[%d/%d] %s • %s • %.1f–%.1fs%s\n", cyan, i+1, len(items), name, c.Category, c.Start, c.End, reset)
 		cutDir := filepath.Join(root, "candidate_demos")
-		cutBase := name + ".dm_91"
-		args := []string{"t", "-o=" + cutDir, "-s=" + fmt.Sprintf("%.3f", c.Start), "-e=" + fmt.Sprintf("%.3f", c.End), src}
-		if x := runWithLoadingBar("Cutting demo", func() error { return exec.Command(cutter, args...).Run() }); x != nil {
+		dest := filepath.Join(cutDir, name+".dm_91")
+		start, end := int(math.Floor(c.Start)), int(math.Ceil(c.End))
+		if end <= start || start < 0 {
+			fmt.Println("Invalid clip range")
+			return
+		}
+		if x := runWithLoadingBar("Cutting demo", func() error {
+			dir, err := os.MkdirTemp(cutDir, "cut-")
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(dir)
+			if err = exec.CommandContext(stopCtx, cutter, "t", "-o="+dir, "-s="+strconv.Itoa(start), "-e="+strconv.Itoa(end), src).Run(); err != nil {
+				return err
+			}
+			files, err := filepath.Glob(filepath.Join(dir, "*.dm_91"))
+			if err != nil || len(files) != 1 {
+				return errors.New("expected one new cut demo")
+			}
+			return os.Rename(files[0], dest)
+		}); x != nil {
 			fmt.Println(red + "Cut failed: " + x.Error() + reset)
 			logFailure(name, x)
-			continue
+			return
 		}
-		cutFile := findNewestCut(cutDir)
-		if cutFile == "" {
-			fmt.Println(red + "UDT cutter did not create a demo." + reset)
-			continue
-		}
-		dest := filepath.Join(cutDir, cutBase)
-		if x := os.Rename(cutFile, dest); x != nil {
-			_ = copyFile(cutFile, dest)
-			_ = os.Remove(cutFile)
-		}
-		if x := renderOne(wolf, dest, name, out); x != nil {
-			fmt.Println(red + "Render failed: " + x.Error() + reset)
+		if x := renderOne(wolf, dest, out, end-start); x != nil {
+			if stopCtx.Err() != nil {
+				fmt.Println("Stopped. Clip remains pending.")
+				return
+			}
+			fmt.Println(red + "Batch paused. " + x.Error() + reset)
 			logFailure(name, x)
-			continue
+			return
 		}
 		s.Done[key] = out
 		done++
@@ -758,22 +774,10 @@ func runWithLoadingBar(label string, work func() error) error {
 		}
 	}
 }
-func findNewestCut(dir string) string {
-	xs, _ := filepath.Glob(filepath.Join(dir, "*_CUT_*.dm_91"))
-	var newest string
-	var when time.Time
-	for _, x := range xs {
-		st, e := os.Stat(x)
-		if e == nil && st.ModTime().After(when) {
-			newest = x
-			when = st.ModTime()
-		}
-	}
-	return newest
-}
-func renderOne(wolf, cut, name, out string) error {
+func renderOne(wolf, cut, out string, seconds int) error {
+	name := fmt.Sprintf("dr_%x", time.Now().UnixNano())
 	demoDir := filepath.Join(cfg.WolfcamFolder, "wolfcam-ql", "demos")
-	videoDir := filepath.Join(cfg.WolfcamFolder, "wolfcam-ql", "videos")
+	videoDir := filepath.Join(cfg.WolfcamFolder, "videos")
 	_ = os.MkdirAll(demoDir, 0755)
 	_ = os.MkdirAll(videoDir, 0755)
 	stage := filepath.Join(demoDir, name+".dm_91")
@@ -782,9 +786,12 @@ func renderOne(wolf, cut, name, out string) error {
 	}
 	defer os.Remove(stage)
 	video := filepath.Join(videoDir, name+".mp4")
-	_ = os.Remove(video)
+	logPath := filepath.Join(videoDir, name+"-ffmpeg.log")
 	commands := filepath.Join(cfg.WolfcamFolder, "wolfcam-ql", "commandsRecord.cfg")
 	old, oldErr := os.ReadFile(commands)
+	if oldErr != nil && !os.IsNotExist(oldErr) {
+		return oldErr
+	}
 	defer func() {
 		if oldErr == nil {
 			_ = os.WriteFile(commands, old, 0644)
@@ -792,13 +799,13 @@ func renderOne(wolf, cut, name, out string) error {
 			_ = os.Remove(commands)
 		}
 	}()
-	cfgText := fmt.Sprintf("seekclock 0:00;\nset cl_aviFrameRate %d;\nset cl_aviNoAudioHWOutput 1;\nset cl_aviAllowLargeFiles 1;\nset mme_saveDepth 0;\nset cl_aviPipeExtension mp4;\nset cl_aviPipeCommand \"-y -c:v libx264 -preset medium -crf %d -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart\";\nvideo name %s pipe;\n", cfg.FPS, cfg.CRF, name)
+	cfgText := fmt.Sprintf("seekclock 0:00;\nset cl_aviFrameRate %d;\nset cl_aviNoAudioHWOutput 1;\nset cl_aviAllowLargeFiles 1;\nset mme_saveDepth 0;\nset cl_aviPipeExtension mp4;\nset cl_aviPipeCommand \"-y -stats -c:v libx264 -preset medium -crf %d -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart\";\nvideo name %s pipe;\n", cfg.FPS, cfg.CRF, name)
 	if e := os.WriteFile(commands, []byte(cfgText), 0644); e != nil {
 		return e
 	}
 	ctx, cancel := context.WithCancel(stopCtx)
 	defer cancel()
-	args := []string{"+set", "fs_homepath", ".", "+set", "s_useopenal", "0", "+set", "cl_aviFrameRate", strconv.Itoa(cfg.FPS), "+set", "r_mode", "-1", "+set", "r_customWidth", strconv.Itoa(cfg.Width), "+set", "r_customHeight", strconv.Itoa(cfg.Height), "+set", "r_useFbo", "1", "+set", "cl_demoFileCheckSystem", "1", "+set", "quitdemo", "stopvideo; quit", "+set", "nextdemo", "vstr quitdemo", "+demo", name + ".dm_91"}
+	args := []string{"+set", "fs_homepath", ".", "+set", "s_useopenal", "0", "+set", "s_sdlWindowsForceDirectSound", "1", "+set", "cl_aviFrameRate", strconv.Itoa(cfg.FPS), "+set", "r_mode", "-1", "+set", "r_customWidth", strconv.Itoa(cfg.Width), "+set", "r_customHeight", strconv.Itoa(cfg.Height), "+set", "r_useFbo", "1", "+set", "cl_demoFileCheckSystem", "1", "+set", "quitdemo", "stopvideo; quit", "+set", "nextdemo", "vstr quitdemo", "+demo", name + ".dm_91"}
 	cmd := exec.CommandContext(ctx, wolf, args...)
 	cmd.Dir = cfg.WolfcamFolder
 	cmd.Stdout = io.Discard
@@ -811,29 +818,85 @@ func renderOne(wolf, cut, name, out string) error {
 		env = append(env, "PATH="+cfg.FFmpegDir+";"+os.Getenv("PATH"))
 	}
 	cmd.Env = env
-	fmt.Printf("%sWolfcam rendering silently %s 0s%s", dim, movingBar(0, 24, 5), reset)
-	start := time.Now()
-	if e := cmd.Start(); e != nil {
-		return e
+	if err := cmd.Start(); err != nil {
+		return err
 	}
+	start := time.Now()
+	lastChange := start
+	var lastSize int64 = -1
+	frames := 0
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	defer fmt.Print("\r\x1b[2K")
 	wait := make(chan error, 1)
 	go func() { wait <- cmd.Wait() }()
+	fail := func(reason string) error { return fmt.Errorf("%s (FFmpeg log: %s)", reason, logPath) }
 	for {
 		select {
-		case e := <-wait:
-			fmt.Printf("\r\x1b[2K%sWolfcam render finished in %s%s\n", dim, time.Since(start).Round(time.Second), reset)
-			if e != nil {
-				return e
+		case err := <-wait:
+			if err != nil {
+				return fail(err.Error())
 			}
-			st, x := os.Stat(video)
-			if x != nil || st.Size() < 100000 {
-				return errors.New("Wolfcam exited without a usable MP4; check logs and Wolfcam settings")
+			info, x := os.Stat(video)
+			if x != nil || info.Size() < 100000 {
+				return fail("Wolfcam produced no usable MP4")
 			}
-			return copyFile(video, out)
+			probe := "ffprobe.exe"
+			if cfg.FFmpegDir != "" {
+				probe = filepath.Join(cfg.FFmpegDir, probe)
+			}
+			if path, err := exec.LookPath(probe); err == nil {
+				probeCtx, stopProbe := context.WithTimeout(ctx, 15*time.Second)
+				defer stopProbe()
+				raw, err := exec.CommandContext(probeCtx, path, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", video).Output()
+				duration, parseErr := strconv.ParseFloat(strings.TrimSpace(string(raw)), 64)
+				if err != nil || parseErr != nil || duration <= 0 || duration > float64(seconds+3) {
+					return fail("Cannot verify MP4 duration or clip is too long")
+				}
+			}
+			tmp := out + ".part"
+			defer os.Remove(tmp)
+			if x = copyFile(video, tmp); x != nil {
+				return x
+			}
+			if x = os.Rename(tmp, out); x != nil {
+				return x
+			}
+			os.Remove(video)
+			os.Remove(logPath)
+			return nil
 		case <-ticker.C:
-			fmt.Printf("\r%sWolfcam rendering silently %s %s%s", dim, movingBar(int(time.Since(start).Seconds()), 24, 5), time.Since(start).Round(time.Second), reset)
+			data, _ := os.ReadFile(logPath)
+			log := string(data)
+			reason := ""
+			if strings.Contains(log, "experimental codecs are not enabled") {
+				reason = "FFmpeg rejected AAC. Set ffmpeg_dir to a modern FFmpeg installation"
+			} else if strings.Contains(log, "Conversion failed!") || strings.Contains(log, "Unknown encoder") || strings.Contains(log, "Error opening output") {
+				reason = "FFmpeg failed"
+			}
+			if i := strings.LastIndex(log, "frame="); i >= 0 {
+				var n int
+				if _, err := fmt.Sscanf(log[i+6:], "%d", &n); err == nil && n > frames {
+					frames = n
+					lastChange = time.Now()
+				}
+			}
+			if st, err := os.Stat(video); err == nil && st.Size() > lastSize {
+				lastSize = st.Size()
+				lastChange = time.Now()
+			}
+			if reason == "" && time.Since(lastChange) > 2*time.Minute {
+				reason = "No new frames or video data for two minutes"
+			}
+			if reason == "" && frames > (seconds+3)*cfg.FPS {
+				reason = "Encoded video exceeded the requested clip length"
+			}
+			if reason != "" {
+				cancel()
+				<-wait
+				return fail(reason)
+			}
+			fmt.Printf("\r\x1b[2KEncoding %s %.1f/%ds  elapsed %s", progressBar(frames, seconds*cfg.FPS, 28), float64(frames)/float64(cfg.FPS), seconds, time.Since(start).Round(time.Second))
 		}
 	}
 }
