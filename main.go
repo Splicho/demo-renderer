@@ -143,6 +143,99 @@ func movingBar(pos, width, segment int) string {
 	start := pos % (width - segment + 1)
 	return "[" + dim + strings.Repeat("-", start) + cyan + strings.Repeat("#", segment) + dim + strings.Repeat("-", width-start-segment) + reset + "]"
 }
+func renderKey(rank int) string {
+	if cfg.Width == 2560 && cfg.Height == 1440 && cfg.FPS == 60 {
+		return strconv.Itoa(rank) // Keep compatibility with the original 1440p60 checkpoint.
+	}
+	return fmt.Sprintf("%d@%dx%d@%dfps", rank, cfg.Width, cfg.Height, cfg.FPS)
+}
+func renderOutputDir() string {
+	dir := filepath.Join(root, "rendered")
+	if cfg.Width != 2560 || cfg.Height != 1440 || cfg.FPS != 60 {
+		dir = filepath.Join(dir, fmt.Sprintf("%dx%d_%dfps", cfg.Width, cfg.Height, cfg.FPS))
+	}
+	_ = os.MkdirAll(dir, 0755)
+	return dir
+}
+func chooseBatchSize(remaining int) int {
+	if remaining < 1 {
+		return 0
+	}
+	fmt.Printf("\nHow many clips this run? (remaining: %d)\n", remaining)
+	fmt.Println("  1  20 clips    2  50 clips    3  100 clips    4  All remaining    5  Custom")
+	fmt.Print("Choice [1]: ")
+	switch strings.ToLower(read()) {
+	case "", "1":
+		return min(20, remaining)
+	case "2":
+		return min(50, remaining)
+	case "3":
+		return min(100, remaining)
+	case "4", "a", "all":
+		return remaining
+	case "5", "c", "custom":
+		for {
+			fmt.Printf("Enter clip count (1-%d): ", remaining)
+			n, err := strconv.Atoi(read())
+			if err == nil && n > 0 {
+				return min(n, remaining)
+			}
+			fmt.Println(yellow + "Enter a positive number." + reset)
+		}
+	default:
+		fmt.Println(yellow + "Unknown choice; using 20 clips." + reset)
+		return min(20, remaining)
+	}
+}
+func chooseRenderPreset() bool {
+	fmt.Printf("\nRender preset (current: %dp %dfps)\n", cfg.Height, cfg.FPS)
+	fmt.Println("  1  1080p 30 fps       2  1080p 60 fps")
+	fmt.Println("  3  1440p / 2K 30 fps  4  1440p / 2K 60 fps")
+	fmt.Println("  5  4K UHD 30 fps      6  4K UHD 60 fps")
+	fmt.Println("  7  Custom width, height, and frame rate")
+	fmt.Print("Choice [Enter keeps current]: ")
+	switch strings.ToLower(read()) {
+	case "", "current":
+		return true
+	case "1":
+		cfg.Width, cfg.Height, cfg.FPS = 1920, 1080, 30
+	case "2":
+		cfg.Width, cfg.Height, cfg.FPS = 1920, 1080, 60
+	case "3":
+		cfg.Width, cfg.Height, cfg.FPS = 2560, 1440, 30
+	case "4":
+		cfg.Width, cfg.Height, cfg.FPS = 2560, 1440, 60
+	case "5":
+		cfg.Width, cfg.Height, cfg.FPS = 3840, 2160, 30
+	case "6":
+		cfg.Width, cfg.Height, cfg.FPS = 3840, 2160, 60
+	case "7", "c", "custom":
+		var w, h, fps int
+		fmt.Print("Width (320-7680): ")
+		if _, err := fmt.Sscan(read(), &w); err != nil {
+			fmt.Println(red + "Invalid width." + reset)
+			return false
+		}
+		fmt.Print("Height (240-4320): ")
+		if _, err := fmt.Sscan(read(), &h); err != nil {
+			fmt.Println(red + "Invalid height." + reset)
+			return false
+		}
+		fmt.Print("Frame rate (1-240): ")
+		if _, err := fmt.Sscan(read(), &fps); err != nil {
+			fmt.Println(red + "Invalid frame rate." + reset)
+			return false
+		}
+		if w < 320 || w > 7680 || h < 240 || h > 4320 || fps < 1 || fps > 240 {
+			fmt.Println(red + "Custom values are outside the allowed ranges." + reset)
+			return false
+		}
+		cfg.Width, cfg.Height, cfg.FPS = w, h, fps
+	default:
+		fmt.Println(yellow + "Unknown choice; keeping current preset." + reset)
+	}
+	return true
+}
 func read() string { s, _ := stdin.ReadString('\n'); return strings.TrimSpace(s) }
 func pause()       { fmt.Print("\nPress Enter to return to menu..."); read() }
 func loadConfig() error {
@@ -383,20 +476,36 @@ func render() {
 		return
 	}
 	s := loadState()
+	if !chooseRenderPreset() {
+		return
+	}
 	done := 0
 	for _, c := range items {
-		if s.Done[strconv.Itoa(c.Rank)] != "" {
+		if s.Done[renderKey(c.Rank)] != "" {
 			done++
 		}
 	}
-	fmt.Printf("Queue: %d clips • completed: %d • output: rendered\nPress Ctrl+C to stop; completed clips stay checkpointed. Enter to start: ", len(items), done)
+	remaining := max(0, len(items)-done)
+	if remaining == 0 {
+		fmt.Println(green + "All clips have already been rendered with this preset." + reset)
+		return
+	}
+	batchSize := chooseBatchSize(remaining)
+	if batchSize < 1 {
+		return
+	}
+	fmt.Printf("\nQueue: %d clips • completed at this preset: %d • this run: %d • output: %s\nPress Ctrl+C to stop; completed clips stay checkpointed. Enter to start: ", len(items), done, batchSize, renderOutputDir())
 	read()
+	attempted := 0
 	for i, c := range items {
+		if attempted >= batchSize {
+			break
+		}
 		if stopCtx.Err() != nil {
 			fmt.Println(yellow + "Stopped. Current clip remains pending; rerun Render Clips to resume." + reset)
 			return
 		}
-		key := strconv.Itoa(c.Rank)
+		key := renderKey(c.Rank)
 		if s.Done[key] != "" {
 			continue
 		}
@@ -414,13 +523,14 @@ func render() {
 		}
 		slug := safe(filepath.Base(strings.TrimSuffix(src, filepath.Ext(src))))
 		name := fmt.Sprintf("%04d_%s", c.Rank, slug)
-		out := filepath.Join(root, "rendered", name+".mp4")
+		out := filepath.Join(renderOutputDir(), name+".mp4")
 		if info, x := os.Stat(out); x == nil && info.Size() > 100000 {
 			s.Done[key] = out
 			done++
 			_ = saveState(s)
 			continue
 		}
+		attempted++
 		fmt.Printf("\n%s[%d/%d] %s • %s • %.1f–%.1fs%s\n", cyan, i+1, len(items), name, c.Category, c.Start, c.End, reset)
 		cutDir := filepath.Join(root, "candidate_demos")
 		cutBase := name + ".dm_91"
