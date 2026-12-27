@@ -10,7 +10,7 @@ The full-screen menu uses the arrow keys or `j`/`k` to move, Enter to open an op
 
 The menu offers:
 
-1. **Scan demos** — choose multi-kill sequences, airborne rocket kills, multi-frag rail moments, or every POV kill.
+1. **Scan demos** — select any combination of the seven UDT pattern families and three extra filters.
 2. **Render clips** — choose a batch size and render preset, then resume anytime.
 3. **Queue and render status** — check completed and remaining clips.
 4. **Open folders** — open candidate, rendered, and log folders.
@@ -34,9 +34,25 @@ Choose 20, 50, 100, all remaining clips, or a custom count. Presets include 1080
 
 Scanning now uses a centered Bubble Tea screen with a live Charmbracelet Bubbles progress bar. Queue progress uses the same component. Demo cutting uses an animated loading bar, and the render bar compares FFmpeg frame counts with the requested duration. Elapsed time includes loading and encoding. The batch pauses on encoder errors or two minutes without new frames or file growth. Older installations should update `ffmpeg_dir` if it points to the 2013 Wolf Whisperer encoder. Press Ctrl+C to stop a render batch. Completed clips stay checkpointed in `state.json`.
 
-## Candidate limits
+## Scan demos
 
-The scan reports POV obituary kills, airborne rockets, multi-frag rail moments, and kill sequences. It uses demo event data; it does not judge aim quality, visibility, clutch context, or whether a moment looks good. Treat scan hits as candidates for visual review. A scan replaces `candidate_queue.csv`.
+Move with ↑/↓ and press Space to toggle a filter. Press X to clear, A to select everything, or Enter to scan. The first four options are selected by default.
+
+| UDT pattern | What it finds |
+|---|---|
+| Double rails / multi-rails | Two or more rail kills by the tracked player in one snapshot |
+| Flick rails | Rail kills with at least 30° of aim movement over two snapshots and a peak of at least 600°/s over four |
+| Mid-air frags | Rocket, grenade and BFG kills with 250 ms minimum air time. UDT also requires 500 units of projectile travel for rockets and BFG |
+| Frag sequences | Four or more kills with up to four seconds between consecutive kills |
+| Flag captures | Flag pickup through capture, including pickups away from base |
+| Chat search | A case-insensitive phrase in public or team chat, ignoring color codes |
+| Full matches | Entire matches, potentially including countdown and intermission |
+
+The three extra filters track the demo recorder. Quick multi-kills require two or more kills within 3.5 seconds of each other. Airborne rockets include splash kills. Every POV kill can generate a large queue.
+
+UDT player filters use the first-person view. Thresholds are fixed in the scanner. Overlapping patterns can produce separate clips. A blank kill count means UDT returned a time window without an exact count.
+
+A successful scan with hits replaces the queue. New queues identify each clip by demo, game state, category, victim and time range so changing filter order cannot transfer completion to an unrelated clip. Older queues still use rank-based checkpoints. Keep the bundled scanner and app together when upgrading.
 
 ## Build
 

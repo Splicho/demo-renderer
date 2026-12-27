@@ -50,6 +50,7 @@ static bool ParseObit(Obit& o, const idEntityStateBase& e, udtProtocol::Id proto
     return true;
 }
 
+static bool legacyRails=true;
 class Scanner {
 public:
     Scanner(): _cu(NULL), _buffer(NULL), _pov(-1), _gameState(-1), _seqCount(0), _seqFirst(0), _seqLast(0) {}
@@ -102,7 +103,7 @@ private:
         if(kills) {
             if(!_seqCount) _seqFirst=t;
             _seqLast=t; _seqCount += kills;
-            if(rails>=2) Emit(_path.c_str(),_gameState,t,t,t,"MULTI_FRAG_RAIL",rails,"railgun",lastVictim,_pov);
+            if(rails>=2 && legacyRails) Emit(_path.c_str(),_gameState,t,t,t,"MULTI_FRAG_RAIL",rails,"railgun",lastVictim,_pov);
         }
     }
     bool IsAirborne(const udtCuSnapshotMessage& s, s32 client, udtProtocol::Id p) {
@@ -133,9 +134,102 @@ int main(int argc,char** argv) {
     fprintf(g_output,"Demo,GameState,ServerTimeMs,StartServerTimeMs,EndServerTimeMs,Category,Kills,Weapon,VictimClient,POVClient\n");
     udtSetCrashHandler(&CrashCallback); udtInitLibrary(); Scanner scanner; if(!scanner.Init()) { fclose(g_output); return 5; }
     std::vector<std::string> files; FindDemos(argv[1],files);
-    for(size_t i=0;i<files.size();++i) { if(!scanner.Process(files[i].c_str())) fprintf(stderr,"parse warning: %s\n",files[i].c_str()); if((i+1)%100==0 || i+1==files.size()) fprintf(stderr,"SCAN_PROGRESS %zu %zu\n",i+1,files.size()); }
+    if(files.empty()) { fprintf(stderr,"No dm_91 demos found\n"); return 6; }
+    // Argument 3 lists selected categories. Preserve the old two-argument CLI.
+    const std::string selection = argc>3 ? std::string(",")+argv[3]+"," : "";
+    auto wants = [&](const char* key){ return selection.find(std::string(",")+key+",")!=std::string::npos; };
+    legacyRails=argc<=3;
+    const bool legacy = argc<=3 || wants("POV_KILL") || wants("AIR_ROCKET") || wants("KILL_SEQUENCE");
+    udtMultiRailPatternArg rails = {};
+    rails.MinKillCount = 2;
+    udtFlickRailPatternArg flick = {};
+    const float rad = 0.01745329252f;
+    flick.MinSpeed = 600*rad;
+    flick.MinSpeedSnapshotCount = 4;
+    flick.MinAngleDelta = 30*rad;
+    flick.MinAngleDeltaSnapshotCount = 2;
+    udtFragRunPatternArg run = {};
+    run.AllowedMeansOfDeaths = ~u64(0);
+    run.MinFragCount = 4;
+    run.TimeBetweenFragsSec = 4;
+    udtMidAirPatternArg air = {};
+    air.AllowedWeapons = UDT_BIT(udtWeapon::RocketLauncher) | UDT_BIT(udtWeapon::GrenadeLauncher) | UDT_BIT(udtWeapon::BFG);
+    air.MinDistance = 500;
+    air.MinAirTimeMs = 250;
+    udtFlagCapturePatternArg capture = {};
+    capture.MaxCarryTimeMs = 1200000;
+    capture.AllowBaseToBase = capture.AllowMissingToBase = 1;
+    udtMatchPatternArg match = {};
+    udtChatPatternRule rule = {};
+    rule.Pattern = argc>4 ? argv[4] : "";
+    rule.ChatOperator = udtChatOperator::Contains;
+    rule.IgnoreColorCodes = rule.SearchTeamChat = 1;
+    udtChatPatternArg chat = {};
+    chat.Rules = &rule;
+    chat.RuleCount = 1;
+    if(wants("CHAT") && !*rule.Pattern) return 7;
+    udtPatternInfo patterns[udtPatternType::Count] = {};
+    const char* names[udtPatternType::Count] = {};
+    udtPatternSearchArg search = {};
+    search.Patterns = patterns;
+    search.PlayerIndex = udtPlayerIndex::FirstPersonPlayer;
+    search.StartOffsetSec = search.EndOffsetSec = 1;
+    auto add = [&](u32 type,const char* key,const void* args){
+        if(!wants(key)) return;
+        names[type]=key;
+        udtPatternInfo& item=patterns[search.PatternCount++];
+        item.Type=type;
+        item.TypeSpecificInfo=args;
+    };
+    add(udtPatternType::MultiFragRails,"MULTI_FRAG_RAIL",&rails);
+    add(udtPatternType::FlickRailFrags,"FLICK_RAIL",&flick);
+    add(udtPatternType::FragSequences,"FRAG_RUN",&run);
+    add(udtPatternType::MidAirFrags,"MID_AIR",&air);
+    add(udtPatternType::FlagCaptures,"FLAG_CAPTURE",&capture);
+    add(udtPatternType::Matches,"MATCH",&match);
+    add(udtPatternType::Chat,"CHAT",&chat);
+    for(size_t base=0;base<files.size();) {
+        const char* paths[32]={};
+        s32 errors[32]={};
+        u32 count=0;
+        while(count<32 && base+count<files.size()){
+            const char* path=files[base+count].c_str();
+            paths[count++]=path;
+            if(legacy && !scanner.Process(path)) fprintf(stderr,"parse warning: %s\n",path);
+        }
+        if(search.PatternCount){
+            udtMultiParseArg batch={};
+            batch.FilePaths=paths;
+            batch.OutputErrorCodes=errors;
+            batch.FileCount=count;
+            batch.MaxThreadCount=1;
+            udtParseArg parse={};
+            parse.MessageCb=&MessageCallback;
+            udtPatternSearchContext* ctx=NULL;
+            udtPatternSearchResults results={};
+            if(udtFindPatternsInDemoFiles(&ctx,&parse,&batch,&search)!=udtErrorCode::None ||
+               udtGetSearchResults(ctx,&results)!=udtErrorCode::None) return 8;
+            for(u32 j=0;j<count;++j) if(errors[j]!=udtErrorCode::None) fprintf(stderr,"parse warning: %s\n",paths[j]);
+            for(u32 j=0;j<results.MatchCount;++j){
+                const udtPatternMatch& hit=results.Matches[j];
+                if(hit.DemoInputIndex>=count) return 9;
+                for(u32 t=0;t<udtPatternType::Count;++t){
+                    if(!names[t] || !(hit.Patterns & UDT_BIT(t))) continue;
+                    // Undo required search padding. Matches have their own time bounds.
+                    const s32 pad=t==udtPatternType::Matches?0:1000;
+                    const s32 start=hit.StartTimeMs+pad, end=hit.EndTimeMs-pad;
+                    const bool rail=t==udtPatternType::MultiFragRails || t==udtPatternType::FlickRailFrags;
+                    Emit(paths[hit.DemoInputIndex],hit.GameStateIndex,end,start,end,names[t],
+                         t==udtPatternType::FlickRailFrags || t==udtPatternType::MidAirFrags?1:0,rail?"railgun":"",-1,-1);
+                }
+            }
+            udtDestroySearchContext(ctx);
+        }
+        base+=count;
+        fprintf(stderr,"SCAN_PROGRESS %zu %zu\n",base,files.size());
+    }
     fflush(g_output); fclose(g_output); g_output=NULL;
-    fprintf(stderr,"Parsed %llu demos; emitted %llu event rows.\n",g_files,g_events); return 0;
+    fprintf(stderr,"Parsed %llu demos; emitted %llu event rows.\n",(unsigned long long)files.size(),g_events); return 0;
 }
 
 
