@@ -78,7 +78,7 @@ type menuModel struct {
 }
 
 var menuItems = []menuItem{
-	{"Scan demos", "Find double rails, flick rails, mid-airs and more."},
+	{"Scan demos", "Find clutches, LG pins, kill sequences and rail highlights."},
 	{"Render clips", "Choose a preset, color or color + depth, and batch size."},
 	{"Queue and render status", "Review candidate count and completed render progress."},
 	{"Open folders", "Open the candidate, rendered, and log folders."},
@@ -489,9 +489,12 @@ func formatCount(n int) string {
 }
 
 func scan() {
-	initial := picker{width: 80, height: 24}
-	for i := 0; i < 4; i++ {
-		initial.checked[i] = true
+	initial := picker{width: 80, height: 24, kills: 3, accuracy: 50}
+	for i, f := range filters {
+		switch f.key {
+		case "FRAG_RUN", "CLUTCH", "LG_ACCURACY", "LG_PIN", "MID_AIR", "FLICK_RAIL":
+			initial.checked[i] = true
+		}
 	}
 	resultModel, err := tea.NewProgram(initial, tea.WithAltScreen()).Run()
 	if err != nil {
@@ -518,7 +521,7 @@ func scan() {
 	raw := filepath.Join(root, "scan_events.csv")
 	scanCtx, cancelScan := context.WithCancel(context.Background())
 	defer cancelScan()
-	cmd := exec.CommandContext(scanCtx, scanner, cfg.DemoFolder, raw, strings.Join(keys, ","))
+	cmd := exec.CommandContext(scanCtx, scanner, cfg.DemoFolder, raw, strings.Join(keys, ","), strconv.Itoa(choices.kills), strconv.Itoa(choices.accuracy))
 	stdout, _ := cmd.StdoutPipe()
 	stderr, _ := cmd.StderrPipe()
 	if e := cmd.Start(); e != nil {
@@ -1176,14 +1179,18 @@ var filters = [...]struct{ key, label string }{
 	{"MULTI_FRAG_RAIL", "Double rails / multi-rails    2+ kills in one shot"},
 	{"FLICK_RAIL", "Flick rails                  30° and 600°/s"},
 	{"MID_AIR", "Mid-air frags                Rocket, grenade, BFG"},
-	{"FRAG_RUN", "Frag sequences               4+ kills, up to 4s apart"},
+	{"FRAG_RUN", "Frag sequences"},
 	{"FLAG_CAPTURE", "Flag captures                Pickup through capture"},
-	{"KILL_SEQUENCE", "Quick multi-kills            2+ kills, up to 3.5s apart"},
+	{"CLUTCH", "Clutch wins                  Clan Arena, 1v2 or harder"},
+	{"LG_ACCURACY", "High-accuracy LG kills"},
+	{"LG_PIN", "LG pin candidates            Sustained airborne hits"},
+	{"KILL_SEQUENCE", "Quick kill sequences"},
 	{"AIR_ROCKET", "Airborne rockets             Includes splash kills"},
 	{"POV_KILL", "Every POV kill               Large queue"},
 }
 
 type picker struct {
+	kills, accuracy       int
 	cursor, width, height int
 	checked               [len(filters)]bool
 	confirmed             bool
@@ -1202,6 +1209,17 @@ func (m picker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.cursor = (m.cursor + len(filters) - 1) % len(filters)
 		case "down", "j":
 			m.cursor = (m.cursor + 1) % len(filters)
+		case "left", "right", "-", "+":
+			step := 1
+			if v.String() == "left" || v.String() == "-" {
+				step = -1
+			}
+			switch filters[m.cursor].key {
+			case "KILL_SEQUENCE", "FRAG_RUN":
+				m.kills = max(3, min(10, m.kills+step))
+			case "LG_ACCURACY":
+				m.accuracy = max(30, min(100, m.accuracy+step*5))
+			}
 		case " ":
 			m.checked[m.cursor] = !m.checked[m.cursor]
 		case "a":
@@ -1236,14 +1254,22 @@ func (m picker) View() string {
 			style = uiSelectedStyle
 		}
 		label := f.label
+		switch f.key {
+		case "FRAG_RUN":
+			label = fmt.Sprintf("Frag sequences %d+      4s max gap", m.kills)
+		case "KILL_SEQUENCE":
+			label = fmt.Sprintf("Quick kill sequences %d+      3.5s max gap", m.kills)
+		case "LG_ACCURACY":
+			label = fmt.Sprintf("LG kills ≥%d%% (est.)      12+ shots", m.accuracy)
+		}
 		if m.width < 66 {
 			label = strings.Split(label, "  ")[0]
 		}
 		rows = append(rows, style.Render(mark+label))
 	}
-	rows = append(rows, "", uiHelpStyle.Render("↑↓ Move   Space Toggle   A All   X Clear"), uiHelpStyle.Render("Enter Continue   Esc Back"))
+	rows = append(rows, "", uiHelpStyle.Render("↑↓ Move   Space Toggle   A All   X Clear"), uiHelpStyle.Render("←→ Adjust kills or LG %   Enter Scan   Esc Back"))
 	body := strings.Join(rows, "\n")
-	if m.height >= 20 && m.width >= 66 {
+	if m.height >= 22 && m.width >= 66 {
 		body = uiPanelStyle.Render(body)
 	}
 	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, body)

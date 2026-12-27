@@ -10,7 +10,7 @@ The full-screen menu uses the arrow keys or `j`/`k` to move, Enter to open an op
 
 The menu offers:
 
-1. **Scan demos** — select any combination of the five UDT pattern families and three extra filters.
+1. **Scan demos** — select any combination of the five UDT pattern families and six extra filters.
 2. **Render clips** — choose a batch size and render preset, then resume anytime.
 3. **Queue and render status** — check completed and remaining clips.
 4. **Open folders** — open candidate, rendered, and log folders.
@@ -40,19 +40,32 @@ Scanning now uses a centered Bubble Tea screen with a live Charmbracelet Bubbles
 
 ## Scan demos
 
-Move with ↑/↓ and press Space to toggle a filter. Press X to clear, A to select everything, or Enter to scan. The first four options are selected by default.
+Move with ↑/↓ and press Space to toggle a filter. Press X to clear, A to select everything, or Enter to scan. The defaults include flick rails, mid-air frags, frag sequences, clutch wins and both LG filters. Double rails are opt-in.
+
+For **3+ kills only**, press X, enable Frag sequences with Space and press Enter. Use ←/→ on either sequence row to change the shared minimum from 3 to 10. Other patterns can qualify with fewer kills. Scan again to apply changes to an existing queue.
 
 | UDT pattern | What it finds |
 |---|---|
 | Double rails / multi-rails | Two or more rail kills by the tracked player in one snapshot |
 | Flick rails | Rail kills with at least 30° of aim movement over two snapshots and a peak of at least 600°/s over four |
 | Mid-air frags | Rocket, grenade and BFG kills with 250 ms minimum air time. UDT also requires 500 units of projectile travel for rockets and BFG |
-| Frag sequences | Four or more kills with up to four seconds between consecutive kills |
+| Frag sequences | At least three kills by default, with up to four seconds between consecutive kills |
 | Flag captures | Flag pickup through capture, including pickups away from base |
 
-The three extra filters track the demo recorder. Quick multi-kills require two or more kills within 3.5 seconds of each other. Airborne rockets include splash kills. Every POV kill can generate a large queue.
+The extra filters track the demo recorder.
 
-UDT player filters use the first-person view. Thresholds are fixed in the scanner. Overlapping patterns can produce separate clips. A blank kill count means UDT returned a time window without an exact count.
+| Filter | What it finds |
+|---|---|
+| Clutch wins | Clan Arena rounds where the recorder is the last survivor against at least two opponents, gets enough kills to clear the original opposing count and survives a team score increase |
+| High-accuracy LG kills | Lightning gun kills ending a burst of at least 12 shots with an estimated 50% or better accuracy. Use ←/→ to adjust from 30% to 100% in steps of five |
+| LG pin candidates | An LG kill after at least six damage ticks aimed near the airborne victim over 350 ms or more, with no gap over 160 ms |
+| Quick kill sequences | The same adjustable kill minimum with up to 3.5 seconds between consecutive kills |
+| Airborne rockets | Rocket kills on airborne players, including splash kills |
+| Every POV kill | All recorded POV kills, potentially a large queue |
+
+LG accuracy estimates the share of ammo spent that coincides with damage increases. Missing snapshots, unlimited ammo or damage from another weapon can affect detection. Pins infer sustained airborne tracking from aim and player positions. Review them visually to distinguish knockback from a jump. Clutch detection needs round, player-count and score updates.
+
+UDT player filters use the first-person view. Overlapping patterns can produce separate clips. A blank kill count means UDT returned a time window without an exact count.
 
 A successful scan with hits replaces the queue. New queues identify each clip by demo, game state, category, victim and time range so changing filter order cannot transfer completion to an unrelated clip. Older queues still use rank-based checkpoints. Keep the bundled scanner and app together when upgrading.
 
