@@ -2,3 +2,5 @@ Demo Renderer source is MIT licensed. The bundled Uber Demo Tools (UDT) scanner,
 
 - Bubble Tea by Charmbracelet provides the full-screen terminal UI. See https://github.com/charmbracelet/bubbletea for its MIT license.
 - Lip Gloss by Charmbracelet provides terminal styling. See https://github.com/charmbracelet/lipgloss for its MIT license.
+
+- Bubbles by Charmbracelet provides the scan and queue progress component; see https://github.com/charmbracelet/bubbles for its MIT license.

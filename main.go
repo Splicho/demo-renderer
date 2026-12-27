@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/charmbracelet/bubbles/progress"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -205,8 +206,13 @@ func progressBar(done, total, width int) string {
 	if done > total {
 		done = total
 	}
-	filled := done * width / total
-	return "[" + green + strings.Repeat("#", filled) + dim + strings.Repeat("-", width-filled) + reset + "]"
+	bar := progress.New(
+		progress.WithWidth(width),
+		progress.WithGradient("#168F91", "#65F0D0"),
+		progress.WithoutPercentage(),
+		progress.WithFillCharacters('━', '─'),
+	)
+	return bar.ViewAs(float64(done) / float64(total))
 }
 func movingBar(pos, width, segment int) string {
 	if width < 1 {
