@@ -206,13 +206,18 @@ func progressBar(done, total, width int) string {
 	if done > total {
 		done = total
 	}
+	bar := newProgressBar(width)
+	return bar.ViewAs(float64(done) / float64(total))
+}
+func newProgressBar(width int) progress.Model {
 	bar := progress.New(
 		progress.WithWidth(width),
 		progress.WithGradient("#168F91", "#65F0D0"),
 		progress.WithoutPercentage(),
-		progress.WithFillCharacters('━', '─'),
+		progress.WithFillCharacters('█', '░'),
 	)
-	return bar.ViewAs(float64(done) / float64(total))
+	bar.EmptyColor = "#28414D"
+	return bar
 }
 func movingBar(pos, width, segment int) string {
 	if width < 1 {
@@ -374,6 +379,75 @@ func loadQueue() ([]Candidate, error) {
 	}
 	return out, nil
 }
+
+type scanProgressMsg struct{ done, total int }
+type scanFinishedMsg struct{}
+type scanResult struct {
+	err      error
+	warnings []string
+}
+type scanProgressModel struct {
+	bar           progress.Model
+	done, total   int
+	width, height int
+	cancel        context.CancelFunc
+	canceled      bool
+}
+
+func (m scanProgressModel) Init() tea.Cmd { return nil }
+func (m scanProgressModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+	case scanProgressMsg:
+		m.done, m.total = msg.done, msg.total
+	case scanFinishedMsg:
+		return m, tea.Quit
+	case tea.KeyMsg:
+		if msg.String() == "q" || msg.String() == "esc" || msg.String() == "ctrl+c" {
+			m.canceled = true
+			m.cancel()
+			return m, tea.Quit
+		}
+	}
+	return m, nil
+}
+func (m scanProgressModel) View() string {
+	if m.width < 1 {
+		m.width = 80
+	}
+	if m.height < 1 {
+		m.height = 24
+	}
+	pct := 0
+	fraction := 0.0
+	status := "Reading demo files..."
+	if m.total > 0 {
+		fraction = float64(m.done) / float64(m.total)
+		pct = int(fraction * 100)
+		status = fmt.Sprintf("%s / %s demos", formatCount(m.done), formatCount(m.total))
+	}
+	bar := m.bar.ViewAs(fraction)
+	content := lipgloss.JoinVertical(lipgloss.Left,
+		uiTitleStyle.Render("SCANNING DEMOS"),
+		uiDetailStyle.Render("Finding the selected Quake Live frag patterns"),
+		"",
+		bar,
+		uiSubtitleStyle.Render(fmt.Sprintf("%3d%%   %s", pct, status)),
+		"",
+		uiHelpStyle.Render("q or Esc cancels the scan"),
+	)
+	panel := uiPanelStyle.Width(58).Render(content)
+	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, panel)
+}
+func formatCount(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
 func scan() {
 	fmt.Println(cyan + "SCAN CANDIDATE TYPES" + reset)
 	fmt.Println("Select numbers separated by commas; Enter chooses 1,2,3")
@@ -407,34 +481,52 @@ func scan() {
 		return
 	}
 	raw := filepath.Join(root, "scan_events.csv")
-	fmt.Printf("%sScanning demos %s starting...%s\n", cyan, movingBar(0, 24, 5), reset)
-	cmd := exec.Command(scanner, cfg.DemoFolder, raw)
+	scanCtx, cancelScan := context.WithCancel(context.Background())
+	defer cancelScan()
+	cmd := exec.CommandContext(scanCtx, scanner, cfg.DemoFolder, raw)
 	stdout, _ := cmd.StdoutPipe()
 	stderr, _ := cmd.StderrPipe()
 	if e := cmd.Start(); e != nil {
 		fmt.Println(red + e.Error() + reset)
 		return
 	}
-	go io.Copy(os.Stdout, stdout)
-	sc := bufio.NewScanner(stderr)
-	for sc.Scan() {
-		line := sc.Text()
-		if strings.HasPrefix(line, "SCAN_PROGRESS ") {
-			p := strings.Fields(line)
-			if len(p) == 3 {
-				a, _ := strconv.Atoi(p[1])
-				b, _ := strconv.Atoi(p[2])
-				pct := 100 * a / max(1, b)
-				fmt.Printf("\r%sScan %s %3d%%  %d/%d demos%s", cyan, progressBar(a, b, 24), pct, a, b, reset)
+	go io.Copy(io.Discard, stdout)
+	program := tea.NewProgram(scanProgressModel{bar: newProgressBar(48), width: 80, height: 24, cancel: cancelScan}, tea.WithAltScreen())
+	resultCh := make(chan scanResult, 1)
+	go func() {
+		warnings := []string{}
+		sc := bufio.NewScanner(stderr)
+		for sc.Scan() {
+			line := sc.Text()
+			if strings.HasPrefix(line, "SCAN_PROGRESS ") {
+				fields := strings.Fields(line)
+				if len(fields) == 3 {
+					done, _ := strconv.Atoi(fields[1])
+					total, _ := strconv.Atoi(fields[2])
+					program.Send(scanProgressMsg{done: done, total: total})
+				}
+			} else if strings.Contains(line, "parse warning") {
+				warnings = append(warnings, line)
 			}
-		} else if strings.Contains(line, "parse warning") {
-			fmt.Println("\n" + yellow + line + reset)
 		}
+		result := scanResult{err: cmd.Wait(), warnings: warnings}
+		resultCh <- result
+		program.Send(scanFinishedMsg{})
+	}()
+	_, uiErr := program.Run()
+	if uiErr != nil {
+		cancelScan()
 	}
-	e := cmd.Wait()
-	fmt.Print("\r\x1b[2K")
-	if e != nil {
-		fmt.Println(red + "Scan failed: " + e.Error() + reset)
+	result := <-resultCh
+	for _, warning := range result.warnings {
+		fmt.Println(yellow + warning + reset)
+	}
+	if result.err != nil {
+		if scanCtx.Err() != nil {
+			fmt.Println(yellow + "Scan canceled." + reset)
+			return
+		}
+		fmt.Println(red + "Scan failed: " + result.err.Error() + reset)
 		return
 	}
 	events, e := readEvents(raw, selected)
@@ -590,7 +682,7 @@ func render() {
 		if s.Done[key] != "" {
 			continue
 		}
-		fmt.Printf("\r%sQueue %s %d/%d clips complete%s\n", cyan, progressBar(done, len(items), 24), done, len(items), reset)
+		fmt.Printf("\r%sQueue %s %d/%d clips complete%s\n", cyan, progressBar(done, len(items), 48), done, len(items), reset)
 		src := c.Demo
 		if !filepath.IsAbs(src) {
 			src = filepath.Join(cfg.DemoFolder, src)
@@ -644,7 +736,7 @@ func render() {
 		}
 		fmt.Println(green + "Saved " + out + reset)
 	}
-	fmt.Printf("%sQueue %s %d/%d clips complete%s\n", green, progressBar(done, len(items), 24), done, len(items), reset)
+	fmt.Printf("%sQueue %s %d/%d clips complete%s\n", green, progressBar(done, len(items), 48), done, len(items), reset)
 	fmt.Println(green + "Render queue finished. Completed items will be skipped next time." + reset)
 }
 func runWithLoadingBar(label string, work func() error) error {

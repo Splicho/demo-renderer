@@ -32,7 +32,7 @@ Choose 20, 50, 100, all remaining clips, or a custom count. Presets include 1080
 
 ## Progress and resuming
 
-Scanning and queue progress use Charmbracelet Bubbles' progress component. Demo cutting uses an animated loading bar, and the active Wolfcam render uses an animated activity bar because Wolfcam does not report frame progress. Press Ctrl+C to stop a render batch. Completed clips stay checkpointed in `state.json`.
+Scanning now uses a centered Bubble Tea screen with a live Charmbracelet Bubbles progress bar. Queue progress uses the same component. Demo cutting uses an animated loading bar, and the active Wolfcam render uses an animated activity bar because Wolfcam does not report frame progress. Press Ctrl+C to stop a render batch. Completed clips stay checkpointed in `state.json`.
 
 ## Candidate limits
 
@@ -53,6 +53,7 @@ go build -o demo-renderer.exe .
 - Quake Live demo format and game assets are © their respective owners; they are not included here.
 
 The Demo Renderer Go app is MIT licensed. Third-party components retain their own licenses; see `THIRD_PARTY_NOTICES.txt`.
+
 
 
 
