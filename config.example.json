@@ -1,0 +1,11 @@
+{
+  "demo_folder": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Quake Live\\baseq3\\demos",
+  "wolfcam_folder": "E:\\Wolf Whisperer\\WolfcamQL",
+  "ffmpeg_dir": "E:\\Wolf Whisperer\\Stuff\\FFmpeg",
+  "scanner": "tools\\frag_scan.exe",
+  "cutter": "tools\\UDT_cutter.exe",
+  "width": 2560,
+  "height": 1440,
+  "fps": 60,
+  "crf": 18
+}

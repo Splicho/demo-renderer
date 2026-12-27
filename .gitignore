@@ -1,0 +1,7 @@
+rendered/
+candidate_demos/
+scan_events.csv
+logs/
+state.json
+config.json
+candidate_queue.csv

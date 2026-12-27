@@ -1,0 +1,1 @@
+Demo Renderer source is MIT licensed. The bundled Uber Demo Tools (UDT) scanner, cutter and UDT DLL are third-party GPL-2.0 components; see UDT_COPYING.txt and source/udt/COPYING.txt.

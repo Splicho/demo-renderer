@@ -1,0 +1,557 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/csv"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type Config struct {
+	DemoFolder    string `json:"demo_folder"`
+	WolfcamFolder string `json:"wolfcam_folder"`
+	FFmpegDir     string `json:"ffmpeg_dir"`
+	Scanner       string `json:"scanner"`
+	Cutter        string `json:"cutter"`
+	Width         int    `json:"width"`
+	Height        int    `json:"height"`
+	FPS           int    `json:"fps"`
+	CRF           int    `json:"crf"`
+}
+type Candidate struct {
+	Rank           int
+	Demo, Category string
+	Kills          int
+	Weapon         string
+	Start, End     float64
+	Victim, POV    string
+}
+type State struct {
+	Done map[string]string `json:"done"`
+}
+
+var cfg Config
+var root string
+var stdin = bufio.NewReader(os.Stdin)
+var stopCtx context.Context
+
+const reset = "\x1b[0m"
+const cyan = "\x1b[96m"
+const green = "\x1b[92m"
+const yellow = "\x1b[93m"
+const red = "\x1b[91m"
+const dim = "\x1b[90m"
+
+func main() {
+	stopCtx, _ = signal.NotifyContext(context.Background(), os.Interrupt)
+	exe, _ := os.Executable()
+	root = filepath.Dir(exe)
+	if _, e := os.Stat(filepath.Join(root, "config.json")); e != nil {
+		if wd, x := os.Getwd(); x == nil {
+			root = wd
+		}
+	}
+	if e := loadConfig(); e != nil {
+		fmt.Println(red + e.Error() + reset)
+		pause()
+		return
+	}
+	for _, d := range []string{"candidate_demos", "rendered", "logs"} {
+		_ = os.MkdirAll(filepath.Join(root, d), 0755)
+	}
+	for {
+		clear()
+		fmt.Println(cyan + "DEMO RENDERER" + reset + "  " + dim + "Quake Live • scan, select, render, resume" + reset)
+		fmt.Println()
+		fmt.Println("  " + green + "1" + reset + "  Scan demos")
+		fmt.Println("  " + green + "2" + reset + "  Render clips")
+		fmt.Println("  " + green + "3" + reset + "  Queue and render status")
+		fmt.Println("  " + green + "4" + reset + "  Open folders")
+		fmt.Println("  " + green + "5" + reset + "  Edit settings")
+		fmt.Println("  " + green + "Q" + reset + "  Exit")
+		fmt.Print("\nChoose: ")
+		s := read()
+		switch strings.ToLower(s) {
+		case "1":
+			scan()
+		case "2":
+			render()
+		case "3":
+			status()
+		case "4":
+			openFolders()
+		case "5":
+			editSettings()
+		case "q":
+			return
+		}
+		pause()
+	}
+}
+func clear()       { fmt.Print("\x1b[2J\x1b[H") }
+func read() string { s, _ := stdin.ReadString('\n'); return strings.TrimSpace(s) }
+func pause()       { fmt.Print("\nPress Enter to return to menu..."); read() }
+func loadConfig() error {
+	path := filepath.Join(root, "config.json")
+	b, e := os.ReadFile(path)
+	if errors.Is(e, os.ErrNotExist) {
+		cfg = Config{DemoFolder: `C:\Program Files (x86)\Steam\steamapps\common\Quake Live\baseq3\demos`, WolfcamFolder: `E:\Wolf Whisperer\WolfcamQL`, FFmpegDir: `E:\Wolf Whisperer\Stuff\FFmpeg`, Scanner: `tools\frag_scan.exe`, Cutter: `tools\UDT_cutter.exe`, Width: 2560, Height: 1440, FPS: 60, CRF: 18}
+		return saveConfig()
+	}
+	if e != nil {
+		return e
+	}
+	return json.Unmarshal([]byte(strings.TrimPrefix(string(b), "\ufeff")), &cfg)
+}
+func saveConfig() error {
+	b, e := json.MarshalIndent(cfg, "", "  ")
+	if e != nil {
+		return e
+	}
+	return os.WriteFile(filepath.Join(root, "config.json"), append(b, '\n'), 0644)
+}
+func queuePath() string { return filepath.Join(root, "candidate_queue.csv") }
+func statePath() string { return filepath.Join(root, "state.json") }
+func loadQueue() ([]Candidate, error) {
+	f, e := os.Open(queuePath())
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
+	r := csv.NewReader(f)
+	rows, e := r.ReadAll()
+	if e != nil {
+		return nil, e
+	}
+	if len(rows) < 1 {
+		return nil, nil
+	}
+	idx := map[string]int{}
+	for i, h := range rows[0] {
+		idx[strings.TrimPrefix(h, "\ufeff")] = i
+	}
+	at := func(row []string, k string) string {
+		if i, ok := idx[k]; ok && i < len(row) {
+			return row[i]
+		}
+		return ""
+	}
+	out := make([]Candidate, 0, len(rows)-1)
+	for _, row := range rows[1:] {
+		n, _ := strconv.Atoi(at(row, "Rank"))
+		k, _ := strconv.Atoi(at(row, "Kills"))
+		a, _ := strconv.ParseFloat(at(row, "ReviewStartSeconds"), 64)
+		b, _ := strconv.ParseFloat(at(row, "ReviewEndSeconds"), 64)
+		out = append(out, Candidate{n, at(row, "Demo"), at(row, "Category"), k, at(row, "Weapons"), a, b, at(row, "VictimClient"), at(row, "POVClient")})
+	}
+	return out, nil
+}
+func scan() {
+	fmt.Println(cyan + "SCAN CANDIDATE TYPES" + reset)
+	fmt.Println("Select numbers separated by commas; Enter chooses 1,2,3")
+	fmt.Println("  1 Multi kill sequences     2 Airborne rocket kills")
+	fmt.Println("  3 Multi frag rail moments  4 Every POV kill (large queue)")
+	fmt.Print("Types: ")
+	choice := read()
+	if choice == "" {
+		choice = "1,2,3"
+	}
+	selected := map[string]bool{}
+	for _, v := range strings.Split(choice, ",") {
+		switch strings.TrimSpace(v) {
+		case "1":
+			selected["KILL_SEQUENCE"] = true
+		case "2":
+			selected["AIR_ROCKET"] = true
+		case "3":
+			selected["MULTI_FRAG_RAIL"] = true
+		case "4":
+			selected["POV_KILL"] = true
+		}
+	}
+	if len(selected) == 0 {
+		fmt.Println(red + "No scan types selected." + reset)
+		return
+	}
+	scanner := filepath.Join(root, cfg.Scanner)
+	if _, e := os.Stat(scanner); e != nil {
+		fmt.Println(red + "Scanner missing: " + scanner + reset)
+		return
+	}
+	raw := filepath.Join(root, "scan_events.csv")
+	fmt.Println("Scanning demos...")
+	cmd := exec.Command(scanner, cfg.DemoFolder, raw)
+	stdout, _ := cmd.StdoutPipe()
+	stderr, _ := cmd.StderrPipe()
+	if e := cmd.Start(); e != nil {
+		fmt.Println(red + e.Error() + reset)
+		return
+	}
+	go io.Copy(os.Stdout, stdout)
+	sc := bufio.NewScanner(stderr)
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.HasPrefix(line, "SCAN_PROGRESS ") {
+			p := strings.Fields(line)
+			if len(p) == 3 {
+				a, _ := strconv.Atoi(p[1])
+				b, _ := strconv.Atoi(p[2])
+				fmt.Printf("\r%sScanning %d / %d demos%s", cyan, a, b, reset)
+			}
+		} else if strings.Contains(line, "parse warning") {
+			fmt.Println("\n" + yellow + line + reset)
+		}
+	}
+	e := cmd.Wait()
+	fmt.Println()
+	if e != nil {
+		fmt.Println(red + "Scan failed: " + e.Error() + reset)
+		return
+	}
+	events, e := readEvents(raw, selected)
+	if e != nil {
+		fmt.Println(red + e.Error() + reset)
+		return
+	}
+	if e = writeQueue(events); e != nil {
+		fmt.Println(red + e.Error() + reset)
+		return
+	}
+	fmt.Printf(green+"Scan complete: %d candidates saved to candidate_queue.csv\n"+reset, len(events))
+}
+func readEvents(file string, selected map[string]bool) ([]Candidate, error) {
+	f, e := os.Open(file)
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
+	r := csv.NewReader(f)
+	rows, e := r.ReadAll()
+	if e != nil {
+		return nil, e
+	}
+	if len(rows) < 2 {
+		return nil, nil
+	}
+	h := map[string]int{}
+	for i, v := range rows[0] {
+		h[strings.TrimPrefix(v, "\ufeff")] = i
+	}
+	get := func(row []string, k string) string {
+		if i, ok := h[k]; ok && i < len(row) {
+			return row[i]
+		}
+		return ""
+	}
+	items := []Candidate{}
+	for _, row := range rows[1:] {
+		cat := get(row, "Category")
+		if !selected[cat] {
+			continue
+		}
+		ms, _ := strconv.ParseFloat(get(row, "ServerTimeMs"), 64)
+		start, _ := strconv.ParseFloat(get(row, "StartServerTimeMs"), 64)
+		end, _ := strconv.ParseFloat(get(row, "EndServerTimeMs"), 64)
+		kills, _ := strconv.Atoi(get(row, "Kills"))
+		a, b := ms/1000-5, ms/1000+5
+		if cat == "KILL_SEQUENCE" {
+			a = start/1000 - 5
+			b = end/1000 + 4
+		}
+		if a < 0 {
+			a = 0
+		}
+		items = append(items, Candidate{Demo: get(row, "Demo"), Category: cat, Kills: kills, Weapon: get(row, "Weapon"), Start: a, End: b, Victim: get(row, "VictimClient"), POV: get(row, "POVClient")})
+	}
+	return items, nil
+}
+func writeQueue(items []Candidate) error {
+	f, e := os.Create(queuePath())
+	if e != nil {
+		return e
+	}
+	w := csv.NewWriter(f)
+	_ = w.Write([]string{"Rank", "Demo", "Category", "Kills", "Weapons", "ReviewStartSeconds", "ReviewEndSeconds", "VictimClient", "POVClient"})
+	for i := range items {
+		items[i].Rank = i + 1
+		c := items[i]
+		_ = w.Write([]string{strconv.Itoa(c.Rank), c.Demo, c.Category, strconv.Itoa(c.Kills), c.Weapon, fmt.Sprintf("%.3f", c.Start), fmt.Sprintf("%.3f", c.End), c.Victim, c.POV})
+	}
+	w.Flush()
+	e = w.Error()
+	ce := f.Close()
+	if e != nil {
+		return e
+	}
+	return ce
+}
+func loadState() State {
+	s := State{Done: map[string]string{}}
+	b, e := os.ReadFile(statePath())
+	if e == nil {
+		_ = json.Unmarshal(b, &s)
+	}
+	if s.Done == nil {
+		s.Done = map[string]string{}
+	}
+	return s
+}
+func saveState(s State) error {
+	b, e := json.MarshalIndent(s, "", "  ")
+	if e != nil {
+		return e
+	}
+	tmp := statePath() + ".tmp"
+	if e = os.WriteFile(tmp, b, 0644); e != nil {
+		return e
+	}
+	return os.Rename(tmp, statePath())
+}
+func render() {
+	items, e := loadQueue()
+	if e != nil {
+		fmt.Println(yellow + "No queue yet. Choose Scan first." + reset)
+		return
+	}
+	if len(items) == 0 {
+		fmt.Println(yellow + "Queue is empty." + reset)
+		return
+	}
+	wolf := filepath.Join(cfg.WolfcamFolder, "wolfcamql.exe")
+	if _, e = os.Stat(wolf); e != nil {
+		fmt.Println(red + "Wolfcam executable missing: " + wolf + reset)
+		return
+	}
+	cutter := filepath.Join(root, cfg.Cutter)
+	if _, e = os.Stat(cutter); e != nil {
+		fmt.Println(red + "UDT cutter missing: " + cutter + reset)
+		return
+	}
+	s := loadState()
+	done := 0
+	for _, c := range items {
+		if s.Done[strconv.Itoa(c.Rank)] != "" {
+			done++
+		}
+	}
+	fmt.Printf("Queue: %d clips • completed: %d • output: rendered\nPress Ctrl+C to stop; completed clips stay checkpointed. Enter to start: ", len(items), done)
+	read()
+	for i, c := range items {
+		if stopCtx.Err() != nil {
+			fmt.Println(yellow + "Stopped. Current clip remains pending; rerun Render Clips to resume." + reset)
+			return
+		}
+		key := strconv.Itoa(c.Rank)
+		if s.Done[key] != "" {
+			continue
+		}
+		src := c.Demo
+		if !filepath.IsAbs(src) {
+			src = filepath.Join(cfg.DemoFolder, src)
+			if filepath.Ext(src) == "" {
+				src += ".dm_91"
+			}
+		}
+		if _, e = os.Stat(src); e != nil {
+			fmt.Printf("\n%sMissing demo: %s%s\n", red, src, reset)
+			continue
+		}
+		slug := safe(filepath.Base(strings.TrimSuffix(src, filepath.Ext(src))))
+		name := fmt.Sprintf("%04d_%s", c.Rank, slug)
+		out := filepath.Join(root, "rendered", name+".mp4")
+		if info, x := os.Stat(out); x == nil && info.Size() > 100000 {
+			s.Done[key] = out
+			_ = saveState(s)
+			continue
+		}
+		fmt.Printf("\n%s[%d/%d] %s • %s • %.1f–%.1fs%s\n", cyan, i+1, len(items), name, c.Category, c.Start, c.End, reset)
+		cutDir := filepath.Join(root, "candidate_demos")
+		cutBase := name + ".dm_91"
+		args := []string{"t", "-o=" + cutDir, "-s=" + fmt.Sprintf("%.3f", c.Start), "-e=" + fmt.Sprintf("%.3f", c.End), src}
+		if x := exec.Command(cutter, args...).Run(); x != nil {
+			fmt.Println(red + "Cut failed: " + x.Error() + reset)
+			logFailure(name, x)
+			continue
+		}
+		cutFile := findNewestCut(cutDir)
+		if cutFile == "" {
+			fmt.Println(red + "UDT cutter did not create a demo." + reset)
+			continue
+		}
+		dest := filepath.Join(cutDir, cutBase)
+		if x := os.Rename(cutFile, dest); x != nil {
+			_ = copyFile(cutFile, dest)
+			_ = os.Remove(cutFile)
+		}
+		if x := renderOne(wolf, dest, name, out); x != nil {
+			fmt.Println(red + "Render failed: " + x.Error() + reset)
+			logFailure(name, x)
+			continue
+		}
+		s.Done[key] = out
+		if x := saveState(s); x != nil {
+			fmt.Println(red + "Could not save resume state: " + x.Error() + reset)
+			return
+		}
+		fmt.Println(green + "Saved " + out + reset)
+	}
+	fmt.Println(green + "Render queue finished. Completed items will be skipped next time." + reset)
+}
+func findNewestCut(dir string) string {
+	xs, _ := filepath.Glob(filepath.Join(dir, "*_CUT_*.dm_91"))
+	var newest string
+	var when time.Time
+	for _, x := range xs {
+		st, e := os.Stat(x)
+		if e == nil && st.ModTime().After(when) {
+			newest = x
+			when = st.ModTime()
+		}
+	}
+	return newest
+}
+func renderOne(wolf, cut, name, out string) error {
+	demoDir := filepath.Join(cfg.WolfcamFolder, "wolfcam-ql", "demos")
+	videoDir := filepath.Join(cfg.WolfcamFolder, "wolfcam-ql", "videos")
+	_ = os.MkdirAll(demoDir, 0755)
+	_ = os.MkdirAll(videoDir, 0755)
+	stage := filepath.Join(demoDir, name+".dm_91")
+	if e := copyFile(cut, stage); e != nil {
+		return e
+	}
+	defer os.Remove(stage)
+	video := filepath.Join(videoDir, name+".mp4")
+	_ = os.Remove(video)
+	commands := filepath.Join(cfg.WolfcamFolder, "wolfcam-ql", "commandsRecord.cfg")
+	old, oldErr := os.ReadFile(commands)
+	defer func() {
+		if oldErr == nil {
+			_ = os.WriteFile(commands, old, 0644)
+		} else {
+			_ = os.Remove(commands)
+		}
+	}()
+	cfgText := fmt.Sprintf("seekclock 0:00;\nset cl_aviFrameRate %d;\nset cl_aviNoAudioHWOutput 1;\nset cl_aviAllowLargeFiles 1;\nset mme_saveDepth 0;\nset cl_aviPipeExtension mp4;\nset cl_aviPipeCommand \"-y -c:v libx264 -preset medium -crf %d -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart\";\nvideo name %s pipe;\n", cfg.FPS, cfg.CRF, name)
+	if e := os.WriteFile(commands, []byte(cfgText), 0644); e != nil {
+		return e
+	}
+	ctx, cancel := context.WithCancel(stopCtx)
+	defer cancel()
+	args := []string{"+set", "fs_homepath", ".", "+set", "s_useopenal", "0", "+set", "cl_aviFrameRate", strconv.Itoa(cfg.FPS), "+set", "r_mode", "-1", "+set", "r_customWidth", strconv.Itoa(cfg.Width), "+set", "r_customHeight", strconv.Itoa(cfg.Height), "+set", "r_useFbo", "1", "+set", "cl_demoFileCheckSystem", "1", "+set", "quitdemo", "stopvideo; quit", "+set", "nextdemo", "vstr quitdemo", "+demo", name + ".dm_91"}
+	cmd := exec.CommandContext(ctx, wolf, args...)
+	cmd.Dir = cfg.WolfcamFolder
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	if runtime.GOOS == "windows" {
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	}
+	env := os.Environ()
+	if cfg.FFmpegDir != "" {
+		env = append(env, "PATH="+cfg.FFmpegDir+";"+os.Getenv("PATH"))
+	}
+	cmd.Env = env
+	fmt.Print(dim + "Wolfcam is rendering in the background (audio output disabled)... " + reset)
+	start := time.Now()
+	if e := cmd.Start(); e != nil {
+		return e
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	wait := make(chan error, 1)
+	go func() { wait <- cmd.Wait() }()
+	for {
+		select {
+		case e := <-wait:
+			fmt.Printf("done in %s\n", time.Since(start).Round(time.Second))
+			if e != nil {
+				return e
+			}
+			st, x := os.Stat(video)
+			if x != nil || st.Size() < 100000 {
+				return errors.New("Wolfcam exited without a usable MP4; check logs and Wolfcam settings")
+			}
+			return copyFile(video, out)
+		case <-ticker.C:
+			fmt.Printf("\r%sRendering %s • %s%s", dim, name, time.Since(start).Round(time.Second), reset)
+		}
+	}
+}
+func safe(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	v := strings.Trim(b.String(), "_")
+	if len(v) > 70 {
+		v = v[:70]
+	}
+	if v == "" {
+		v = "demo"
+	}
+	return v
+}
+func copyFile(src, dst string) error {
+	in, e := os.Open(src)
+	if e != nil {
+		return e
+	}
+	defer in.Close()
+	out, e := os.Create(dst)
+	if e != nil {
+		return e
+	}
+	_, e = io.Copy(out, in)
+	ce := out.Close()
+	if e != nil {
+		return e
+	}
+	return ce
+}
+func logFailure(name string, e error) {
+	f, x := os.OpenFile(filepath.Join(root, "logs", "render-errors.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	if x == nil {
+		defer f.Close()
+		fmt.Fprintf(f, "%s %s: %v\n", time.Now().Format(time.RFC3339), name, e)
+	}
+}
+func status() {
+	items, e := loadQueue()
+	if e != nil {
+		fmt.Println(yellow + "No candidate queue yet. Scan to create one." + reset)
+		return
+	}
+	s := loadState()
+	fmt.Printf("Queue: %d candidates\nRendered: %d\nRemaining: %d\n", len(items), len(s.Done), max(0, len(items)-len(s.Done)))
+	fmt.Println("Queue file: " + queuePath())
+	fmt.Println("Completed MP4s: " + filepath.Join(root, "rendered"))
+	fmt.Println("Cut demos: " + filepath.Join(root, "candidate_demos"))
+}
+func openFolders() {
+	for _, d := range []string{"candidate_demos", "rendered", "logs"} {
+		_ = exec.Command("explorer.exe", filepath.Join(root, d)).Start()
+	}
+}
+func editSettings() {
+	_ = exec.Command("notepad.exe", filepath.Join(root, "config.json")).Run()
+	if e := loadConfig(); e != nil {
+		fmt.Println(red + "Could not reload config: " + e.Error() + reset)
+		return
+	}
+	fmt.Println(green + "Settings reloaded." + reset)
+}
