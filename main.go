@@ -3,7 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
+
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -44,6 +44,8 @@ type Candidate struct {
 	Start, End     float64
 	Victim, POV    string
 	ID             string
+	Game, Evidence string
+	Score          int
 }
 type State struct {
 	Done map[string]string `json:"done"`
@@ -78,7 +80,7 @@ type menuModel struct {
 }
 
 var menuItems = []menuItem{
-	{"Scan demos", "Find clutches, LG pins, kill sequences and rail highlights."},
+	{"Scan demos", "Rank highlights by shot difficulty, movement and kill pace."},
 	{"Render clips", "Choose a preset, color or color + depth, and batch size."},
 	{"Queue and render status", "Review candidate count and completed render progress."},
 	{"Open folders", "Open the candidate, rendered, and log folders."},
@@ -415,7 +417,8 @@ func loadQueue() ([]Candidate, error) {
 		k, _ := strconv.Atoi(at(row, "Kills"))
 		a, _ := strconv.ParseFloat(at(row, "ReviewStartSeconds"), 64)
 		b, _ := strconv.ParseFloat(at(row, "ReviewEndSeconds"), 64)
-		out = append(out, Candidate{n, at(row, "Demo"), at(row, "Category"), k, at(row, "Weapons"), a, b, at(row, "VictimClient"), at(row, "POVClient"), at(row, "ClipID")})
+		score, _ := strconv.Atoi(at(row, "Score"))
+		out = append(out, Candidate{n, at(row, "Demo"), at(row, "Category"), k, at(row, "Weapons"), a, b, at(row, "VictimClient"), at(row, "POVClient"), at(row, "ClipID"), at(row, "GameState"), at(row, "Evidence"), score})
 	}
 	return out, nil
 }
@@ -489,10 +492,21 @@ func formatCount(n int) string {
 }
 
 func scan() {
+	mode := quality{w: 80, h: 24}
+	mode.preset(0)
+	selectedMode, uiError := tea.NewProgram(mode, tea.WithAltScreen()).Run()
+	if uiError != nil {
+		fmt.Println(uiError)
+		return
+	}
+	mode = selectedMode.(quality)
+	if !mode.ok {
+		return
+	}
 	initial := picker{width: 80, height: 24, kills: 3, accuracy: 50}
 	for i, f := range filters {
 		switch f.key {
-		case "FRAG_RUN", "CLUTCH", "LG_ACCURACY", "LG_PIN", "MID_AIR", "FLICK_RAIL":
+		case "FRAG_RUN", "CLUTCH", "LG_ACCURACY", "LG_PIN", "MID_AIR", "FLICK_RAIL", "MULTI_FRAG_RAIL", "LG_DODGE", "SNAP_RAIL", "AIR_DIRECT", "DIRECT_STREAK", "WEAPON_COMBO", "LOW_HP":
 			initial.checked[i] = true
 		}
 	}
@@ -521,7 +535,7 @@ func scan() {
 	raw := filepath.Join(root, "scan_events.csv")
 	scanCtx, cancelScan := context.WithCancel(context.Background())
 	defer cancelScan()
-	cmd := exec.CommandContext(scanCtx, scanner, cfg.DemoFolder, raw, strings.Join(keys, ","), strconv.Itoa(choices.kills), strconv.Itoa(choices.accuracy))
+	cmd := exec.CommandContext(scanCtx, scanner, cfg.DemoFolder, raw, strings.Join(append(keys, "SCOUT"), ","), strconv.Itoa(choices.kills), strconv.Itoa(choices.accuracy))
 	stdout, _ := cmd.StdoutPipe()
 	stderr, _ := cmd.StderrPipe()
 	if e := cmd.Start(); e != nil {
@@ -567,18 +581,20 @@ func scan() {
 		fmt.Println(red + "Scan failed: " + result.err.Error() + reset)
 		return
 	}
-	events, e := readEvents(raw, selected)
+	events, e := readEvents(raw, selected, mode)
 	if e != nil {
 		fmt.Println(red + e.Error() + reset)
 		return
 	}
 	if len(events) == 0 {
-		fmt.Println("No matches. Existing queue kept.")
+		fmt.Println("No qualifying matches. Previous queue still active. Try a lower threshold.")
 		return
 	}
 	counts := map[string]int{}
 	for _, event := range events {
-		counts[event.Category]++
+		for _, tag := range strings.Split(event.Category, "+") {
+			counts[tag]++
+		}
 	}
 	for _, key := range keys {
 		fmt.Printf("%-20s %d\n", key, counts[key])
@@ -587,9 +603,13 @@ func scan() {
 		fmt.Println(red + e.Error() + reset)
 		return
 	}
+	fmt.Printf("\n%s • %d+ • unverified candidates\n", modes[mode.mode], mode.threshold)
+	for i, c := range events[:min(10, len(events))] {
+		fmt.Printf("%2d  %3d/100  %s  %.1fs  %s\n    %s\n", i+1, c.Score, filepath.Base(c.Demo), c.Start, c.Category, c.Evidence)
+	}
 	fmt.Printf(green+"Scan complete: %d candidates saved to candidate_queue.csv\n"+reset, len(events))
 }
-func readEvents(file string, selected map[string]bool) ([]Candidate, error) {
+func readEvents(file string, selected map[string]bool, mode quality) ([]Candidate, error) {
 	f, e := os.Open(file)
 	if e != nil {
 		return nil, e
@@ -613,33 +633,31 @@ func readEvents(file string, selected map[string]bool) ([]Candidate, error) {
 		}
 		return ""
 	}
-	items := []Candidate{}
+	if _, ok := h["Metrics"]; !ok {
+		return nil, errors.New("Update tools/frag_scan.exe to use quality scanning")
+	}
+	groups := map[string][]moment{}
 	for _, row := range rows[1:] {
 		cat := get(row, "Category")
-		if !selected[cat] {
+		if !selected[cat] && cat != "POV_KILL" && cat != "RAIL_HIT" && cat != "ROCKET_HIT" {
 			continue
 		}
-		ms, _ := strconv.ParseFloat(get(row, "ServerTimeMs"), 64)
-		start, _ := strconv.ParseFloat(get(row, "StartServerTimeMs"), 64)
-		end, _ := strconv.ParseFloat(get(row, "EndServerTimeMs"), 64)
+		start, _ := strconv.Atoi(get(row, "StartServerTimeMs"))
+		end, _ := strconv.Atoi(get(row, "EndServerTimeMs"))
+		if end < start {
+			continue
+		}
 		kills, _ := strconv.Atoi(get(row, "Kills"))
-		a, b := ms/1000-5, ms/1000+5
-		if cat != "AIR_ROCKET" && cat != "POV_KILL" && cat != "KILL_SEQUENCE" {
-			a, b = start/1000-5, end/1000+5
-		} else if cat == "KILL_SEQUENCE" {
-			a = start/1000 - 5
-			b = end/1000 + 4
-		}
-		if a < 0 {
-			a = 0
-		}
-		if b <= a {
-			continue
-		}
-		id := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%s|%.3f|%.3f", get(row, "Demo"), get(row, "GameState"), cat, get(row, "VictimClient"), a, b))))[:16]
-		items = append(items, Candidate{ID: id, Demo: get(row, "Demo"), Category: cat, Kills: kills, Weapon: get(row, "Weapon"), Start: a, End: b, Victim: get(row, "VictimClient"), POV: get(row, "POVClient")})
+		c := Candidate{Demo: get(row, "Demo"), Game: get(row, "GameState"), Category: cat, Kills: kills, Weapon: get(row, "Weapon"), Victim: get(row, "VictimClient"), POV: get(row, "POVClient")}
+		key := c.Demo + "|" + c.Game
+		m, ok := decodeMetrics(get(row, "Metrics"))
+		groups[key] = append(groups[key], moment{c, start, end, m, ok})
 	}
-	return items, nil
+	items := []Candidate{}
+	for _, g := range groups {
+		items = append(items, scoreGroup(g, selected, mode)...)
+	}
+	return shortlist(items, mode)
 }
 func writeQueue(items []Candidate) error {
 	f, e := os.CreateTemp(root, "queue-*.tmp")
@@ -648,7 +666,7 @@ func writeQueue(items []Candidate) error {
 	}
 	defer os.Remove(f.Name())
 	w := csv.NewWriter(f)
-	_ = w.Write([]string{"Rank", "Demo", "Category", "Kills", "Weapons", "ReviewStartSeconds", "ReviewEndSeconds", "VictimClient", "POVClient", "ClipID"})
+	_ = w.Write([]string{"Rank", "Demo", "Category", "Kills", "Weapons", "ReviewStartSeconds", "ReviewEndSeconds", "VictimClient", "POVClient", "ClipID", "GameState", "Score", "Tier", "Evidence", "PlaybackVerified"})
 	for i := range items {
 		items[i].Rank = i + 1
 		c := items[i]
@@ -656,7 +674,7 @@ func writeQueue(items []Candidate) error {
 		if c.Kills > 0 {
 			killText = strconv.Itoa(c.Kills)
 		}
-		_ = w.Write([]string{strconv.Itoa(c.Rank), c.Demo, c.Category, killText, c.Weapon, fmt.Sprintf("%.3f", c.Start), fmt.Sprintf("%.3f", c.End), c.Victim, c.POV, c.ID})
+		_ = w.Write([]string{strconv.Itoa(c.Rank), c.Demo, c.Category, killText, c.Weapon, fmt.Sprintf("%.3f", c.Start), fmt.Sprintf("%.3f", c.End), c.Victim, c.POV, c.ID, c.Game, strconv.Itoa(c.Score), tier(c.Score), c.Evidence, "false"})
 	}
 	w.Flush()
 	e = w.Error()
@@ -788,6 +806,9 @@ func render() {
 			continue
 		}
 		attempted++
+		if c.Evidence != "" {
+			fmt.Printf("\n%d/100  %s\n", c.Score, c.Evidence)
+		}
 		fmt.Printf("\n%s[%d/%d] %s • %s • %.1f–%.1fs%s\n", cyan, i+1, len(items), name, c.Category, c.Start, c.End, reset)
 		cutDir := filepath.Join(root, "candidate_demos")
 		dest := filepath.Join(cutDir, name+".dm_91")
@@ -1181,6 +1202,12 @@ var filters = [...]struct{ key, label string }{
 	{"MID_AIR", "Mid-air frags                Rocket, grenade, BFG"},
 	{"FRAG_RUN", "Frag sequences"},
 	{"FLAG_CAPTURE", "Flag captures                Pickup through capture"},
+	{"SNAP_RAIL", "Snap rails                   Includes damaging hits"},
+	{"AIR_DIRECT", "Air rocket directs           300ms airborne, 55u rise/fall"},
+	{"DIRECT_STREAK", "Rocket direct streaks        2+ launches ≤1.7s apart"},
+	{"LG_DODGE", "Two-way LG tracking          23+ shots, est. 59%+"},
+	{"WEAPON_COMBO", "Weapon combos                Hits within 1.3s"},
+	{"LOW_HP", "Low HP highlights            ≤25 HP at event"},
 	{"CLUTCH", "Clutch wins                  Clan Arena, 1v2 or harder"},
 	{"LG_ACCURACY", "High-accuracy LG kills"},
 	{"LG_PIN", "LG pin candidates            Sustained airborne hits"},
@@ -1268,8 +1295,21 @@ func (m picker) View() string {
 		rows = append(rows, style.Render(mark+label))
 	}
 	rows = append(rows, "", uiHelpStyle.Render("↑↓ Move   Space Toggle   A All   X Clear"), uiHelpStyle.Render("←→ Adjust kills or LG %   Enter Scan   Esc Back"))
+	if m.height > 0 && len(rows) > m.height {
+		visible := max(1, m.height-3)
+		start := max(0, min(m.cursor-visible/2, len(filters)-visible))
+		list := []string{rows[0]}
+		for i := start; i < min(len(filters), start+visible); i++ {
+			idx := i + 1
+			if i >= 5 {
+				idx++
+			}
+			list = append(list, rows[idx])
+		}
+		rows = append(list, rows[len(rows)-2:]...)
+	}
 	body := strings.Join(rows, "\n")
-	if m.height >= 22 && m.width >= 66 {
+	if m.height >= 26 && m.width >= 66 {
 		body = uiPanelStyle.Render(body)
 	}
 	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, body)

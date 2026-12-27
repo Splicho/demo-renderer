@@ -10,7 +10,7 @@ The full-screen menu uses the arrow keys or `j`/`k` to move, Enter to open an op
 
 The menu offers:
 
-1. **Scan demos** — select any combination of the five UDT pattern families and six extra filters.
+1. **Scan demos** — select any combination of the five UDT pattern families and twelve extra filters.
 2. **Render clips** — choose a batch size and render preset, then resume anytime.
 3. **Queue and render status** — check completed and remaining clips.
 4. **Open folders** — open candidate, rendered, and log folders.
@@ -40,7 +40,22 @@ Scanning now uses a centered Bubble Tea screen with a live Charmbracelet Bubbles
 
 ## Scan demos
 
-Move with ↑/↓ and press Space to toggle a filter. Press X to clear, A to select everything, or Enter to scan. The defaults include flick rails, mid-air frags, frag sequences, clutch wins and both LG filters. Double rails are opt-in.
+Choose a quality mode first. Press Enter to accept **Bangers only**, then Enter again to scan the default patterns.
+
+| Key | Mode | What goes into the queue |
+|---|---|---|
+| 1 | Bangers only | 85–100, strongest first |
+| 2 | High quality | 75–100, strongest first |
+| 3 | All candidates | All matches for the selected patterns, without quality exclusions |
+| 4 | Custom | Set a minimum score in five-point steps and adjust individual filters |
+
+Move with ↑/↓, adjust with ←/→ and toggle with Space. On the patterns screen press X to clear or A to select everything. The defaults skip flag captures, quick kills, generic airborne rockets and the full POV kill list.
+
+The two ranked presets require live enemy encounters from the recorder's POV and target speed of at least 60 units/s. Unknown movement or team data can exclude a play. They include estimated nonlethal rail and rocket hits, combine nearby overlapping moments in the same game state and skip intervals overlapping known renders. Render history uses the demo path and time range from saved queues and checkpoints. Copies under different paths and old renders with no matching queue entry can slip through.
+
+Scores are starting estimates for review. Rails reward aim angle, speed and range. Rockets reward flight distance, vertical travel and time airborne. LG rewards duration, accuracy and independent dodges. Sequences use kill pace and their strongest action. Low health adds at most two points to an already strong play. Scores of 90+ are Exceptional, 80–89 Banger, 70–79 Review and lower results Below 70. The mode cutoff still applies within each tier.
+
+The terminal previews up to ten results. The CSV includes score, tier, evidence and a playback verification flag. All new rows start unverified. Review visibility, prediction, target switches and cinematic quality in playback. A long rail alone cannot establish a pixel shot.
 
 For **3+ kills only**, press X, enable Frag sequences with Space and press Enter. Use ←/→ on either sequence row to change the shared minimum from 3 to 10. Other patterns can qualify with fewer kills. Scan again to apply changes to an existing queue.
 
@@ -56,6 +71,12 @@ The extra filters track the demo recorder.
 
 | Filter | What it finds |
 |---|---|
+| Snap rails | Aim displacement of at least 18° within the previous 250 ms. Nonlethal candidates use trail geometry and concurrent damage |
+| Air rocket directs | At least 300 ms airborne, 55 units of vertical span and 180 units of estimated travel |
+| Rocket direct streaks | Two or more consecutive direct impacts with launches up to 1.7 seconds apart. Nonlethal attribution estimates ownership from launch timing, position, projectile ID and damage |
+| Two-way LG tracking | At least 23 shots, estimated 59% accuracy, two sustained reversals each, mean absolute lateral speeds of 110 units/s each, median range of 185 units and 60% grounded samples each |
+| Weapon combos | Different weapon families hitting within 1.3 seconds |
+| Low HP highlights | Up to 25 HP at the event, with armour recorded separately |
 | Clutch wins | Clan Arena rounds where the recorder is the last survivor against at least two opponents, gets enough kills to clear the original opposing count and survives a team score increase |
 | High-accuracy LG kills | Lightning gun kills ending a burst of at least 12 shots with an estimated 50% or better accuracy. Use ←/→ to adjust from 30% to 100% in steps of five |
 | LG pin candidates | An LG kill after at least six damage ticks aimed near the airborne victim over 350 ms or more, with no gap over 160 ms |
@@ -67,7 +88,7 @@ LG accuracy estimates the share of ammo spent that coincides with damage increas
 
 UDT player filters use the first-person view. Overlapping patterns can produce separate clips. A blank kill count means UDT returned a time window without an exact count.
 
-A successful scan with hits replaces the queue. New queues identify each clip by demo, game state, category, victim and time range so changing filter order cannot transfer completion to an unrelated clip. Older queues still use rank-based checkpoints. Keep the bundled scanner and app together when upgrading.
+A successful scan with qualifying hits replaces the queue. An empty scan leaves the previous queue active. New queues identify each clip by demo, game state, category, victim and time range so changing filter order cannot transfer completion to an unrelated clip. Older queues still use rank-based checkpoints. Keep the bundled scanner and app together when upgrading.
 
 ## Build
 

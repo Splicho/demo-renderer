@@ -19,8 +19,8 @@ static std::string Csv(const char* value) {
     if(value) for(const char* p=value; *p; ++p) { if(*p=='\"') out += "\"\""; else out += *p; }
     out += "\""; return out;
 }
-static void Emit(const char* path, s32 gameState, s32 timeMs, s32 startMs, s32 endMs, const char* category, s32 kills, const char* weapon, s32 victim, s32 pov) {
-    fprintf(g_output, "%s,%d,%d,%d,%d,%s,%d,%s,%d,%d\n", Csv(path).c_str(), gameState+1, timeMs, startMs, endMs, Csv(category).c_str(), kills, Csv(weapon).c_str(), victim, pov);
+static void Emit(const char* path, s32 gameState, s32 timeMs, s32 startMs, s32 endMs, const char* category, s32 kills, const char* weapon, s32 victim, s32 pov, const char* metrics="") {
+    fprintf(g_output, "%s,%d,%d,%d,%d,%s,%d,%s,%d,%d,%s\n", Csv(path).c_str(), gameState+1, timeMs, startMs, endMs, Csv(category).c_str(), kills, Csv(weapon).c_str(), victim, pov,metrics);
     ++g_events;
 }
 static const char* WeaponName(s32 mod) {
@@ -155,6 +155,170 @@ struct Highlights {
         }
     }
 };
+// Per-encounter telemetry for dm_91. Missing target data stays unknown.
+struct Scout {
+    struct Player {int seen,air,speed;float x,y,z,lo,hi;};
+    struct Look {int time;double x,y,z;};
+    struct Motion {
+        int dir,pending,turns;
+        double sum;
+        void sample(double v){
+            sum+=fabs(v);
+            int next=v>112?1:v<-112?-1:0;
+            if(next && pending==next && dir!=next){if(dir)++turns;dir=next;}
+            pending=next;
+        }
+    };
+    struct Tracking { Motion me,them; int count,ground,otherGround; double relative; int ranges[256]; };
+    Player players[64]{};
+    Tracking tracking[64]{};
+    Look eyes[32]{};
+    int cursor=0,last=0,damage=0,rockets=0,launch=0,serial=0,rail=0,rocketID=-1;
+    int tick=0,shots=0,hits=0,burstStart=0,ammo=0,aimTarget=-1,matched=0;
+    float origin[3]{};
+    bool valid=false,live=false,ca=false;
+    int teams[64]{},team=0,hp=0,armor=0,angle=0,fast=0;
+    static int field(const char* info,const char* key){
+        std::string text=std::string("\\")+info+"\\",k=std::string("\\")+key+"\\";
+        size_t pos=text.find(k);
+        return pos==std::string::npos?-1:atoi(text.c_str()+pos+k.size());
+    }
+    void roster(udtCuContext* cu){
+        ca=field(Highlights::config(cu,0),"g_gametype")==4;
+        for(int i=0;i<64;i++)teams[i]=field(Highlights::config(cu,529+i),"t");
+    }
+    void resetLG(){
+        if(shots)memset(tracking,0,sizeof(tracking));
+        shots=hits=matched=0;aimTarget=-1;
+    }
+    bool enemy(int id)const{
+        if(!valid || id<0 || id>=64)return false;
+        return team==0 ? teams[id]==0 : (team==1 || team==2) && teams[id]==3-team;
+    }
+    int distanceTo(const Player& p,const idPlayerStateBase& ps)const{
+        double x=p.x-ps.origin[0],y=p.y-ps.origin[1],z=p.z-ps.origin[2];
+        return (int)sqrt(x*x+y*y+z*z);
+    }
+    void update(udtCuContext* cu,const udtCuSnapshotMessage& s,int pov){
+        auto* ps=s.PlayerState;
+        int t=s.ServerTimeMs;
+        bool prev=valid && t>last && t-last<=150;
+        valid=ps && ps->clientNum==pov && ps->persistant[3]!=3 && ps->stats[0]>0 && !(ps->eFlags&1);
+        if(!valid){resetLG();launch=rail=0;return;}
+        team=ps->persistant[3];hp=ps->stats[0];armor=ps->stats[4];
+        int warm=atoi(Highlights::config(cu,5)),clock=Highlights::value(cu,662);
+        bool playing=warm==0 && Highlights::value(cu,14)<=0 && (!ca||clock==0);
+        if(playing!=live)prev=false;
+        live=playing;
+        if(!prev){++serial;resetLG();memset(eyes,0,sizeof(eyes));memset(players,0,sizeof(players));launch=rail=0;}
+        const double yaw=ps->viewangles[1]*0.01745329252,pitch=ps->viewangles[0]*0.01745329252;
+        Look now={t,cos(yaw)*cos(pitch),sin(yaw)*cos(pitch),-sin(pitch)};
+        angle=fast=0;
+        for(auto& a:eyes){
+            int dt=t-a.time;
+            if(!a.time||dt<=0||dt>250)continue;
+            double dot=a.x*now.x+a.y*now.y+a.z*now.z;
+            int degrees=(int)(acos(dot>1?1:dot<-1?-1:dot)*57.29578);
+            if(degrees>angle)angle=degrees;
+            if(dt<=100 && degrees*1000/dt>fast)fast=degrees*1000/dt;
+        }
+        eyes[cursor++%32]=now;
+        if(prev && ps->weapon==5 && rockets>ps->ammo[5]){
+            serial+=rockets-ps->ammo[5];launch=t;rocketID=-1;
+            memcpy(origin,ps->origin,sizeof(origin));
+        }
+        int spent=ammo-ps->ammo[6],delta=ps->persistant[1]-damage;
+        if(t-tick>85 || ps->weapon!=6 || spent<0 || spent>2)resetLG();
+        bool firing=prev && ps->weapon==6 && spent>0 && spent<=2;
+        bool hit=firing && delta>0 && delta<=30;
+        if(firing){if(!shots)burstStart=t;shots+=spent;tick=t;if(hit)++hits;}
+        int closest=-1;double best=32*32;
+        for(u32 j=0;j<s.EntityCount;j++){
+            auto* e=s.Entities[j]; if(!e)continue;
+            if(e->eType==3 && e->weapon==5 && launch && t-launch<=100 && rocketID<0 && abs(e->pos.trTime-launch)<200){
+                double d=0;
+                for(int k=0;k<3;k++){double v=e->pos.trBase[k]-origin[k];d+=v*v;}
+                if(d<10000)rocketID=e->number;
+            }
+            int id=e->clientNum;
+            if(e->eType!=1 || id<0 || id>=64 || id==pov || (e->eFlags&1))continue;
+            Player& p=players[id];
+            p.x=e->pos.trBase[0];p.y=e->pos.trBase[1];p.z=e->pos.trBase[2];
+            if(t-p.seen>100 || e->groundEntityNum!=1023)p.air=0;
+            if(e->groundEntityNum==1023 && !p.air){p.air=t;p.lo=p.hi=p.z;}
+            if(p.z<p.lo)p.lo=p.z;if(p.z>p.hi)p.hi=p.z;
+            p.seen=t;
+            double vx=e->pos.trDelta[0],vy=e->pos.trDelta[1],vz=e->pos.trDelta[2];
+            p.speed=(int)sqrt(vx*vx+vy*vy+vz*vz);
+            if(!firing)continue;
+            double x=p.x-ps->origin[0],y=p.y-ps->origin[1],z=p.z-ps->origin[2]-ps->viewheight+8;
+            double r=sqrt(x*x+y*y); if(r<1)continue;
+            double mine=(ps->velocity[1]*x-ps->velocity[0]*y)/r,other=(vy*x-vx*y)/r;
+            auto& tr=tracking[id];
+            tr.me.sample(mine);tr.them.sample(other);tr.relative+=fabs(mine-other);
+            if(tr.count<256)tr.ranges[tr.count]=(int)r;
+            ++tr.count;tr.ground+=ps->groundEntityNum!=1023;tr.otherGround+=e->groundEntityNum!=1023;
+            double along=x*now.x+y*now.y+z*now.z,d=x*x+y*y+z*z-along*along;
+            if(hit && along>0 && along<800 && d<best){best=d;closest=id;}
+        }
+        if(closest>=0){if(aimTarget==-1)aimTarget=closest;if(aimTarget!=closest)aimTarget=-2;++matched;}
+        rockets=ps->ammo[5];ammo=ps->ammo[6];damage=ps->persistant[1];last=t;
+    }
+    void record(const udtCuSnapshotMessage& s,const char* path,int gs,int pov,int victim,const char* category,const char* weapon,int kill){
+        if(!valid || victim<0 || victim>=64)return;
+        auto& p=players[victim];auto& tr=tracking[victim];
+        int t=s.ServerTimeMs,n=tr.count?tr.count:1;
+        bool seen=p.seen && t-p.seen<=150;
+        int range=seen?distanceTo(p,*s.PlayerState):-1;
+        int flight=0;
+        if(launch && t-launch<=2500 && seen){
+            double x=p.x-origin[0],y=p.y-origin[1],z=p.z-origin[2];
+            flight=(int)sqrt(x*x+y*y+z*z);
+        }
+        int median=0;
+        if(tr.count>0 && tr.count<=256){
+            int sorted[256];
+            memcpy(sorted,tr.ranges,tr.count*sizeof(int));
+            qsort(sorted,tr.count,sizeof(int),[](const void* a,const void* b)->int{
+                return *(const int*)a-*(const int*)b;
+            });
+            median=(sorted[(tr.count-1)/2]+sorted[tr.count/2])/2;
+        }
+        char metrics[512];
+        sprintf_s(metrics,"%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",
+            (int)live,(int)enemy(victim),seen?p.speed:-1,range,angle,fast,hp,armor,
+            seen&&p.air?t-p.air:0,seen&&p.air?(int)(p.hi-p.lo):0,flight,launch,serial,rail,
+            shots,hits,aimTarget==victim?matched:0,tr.me.turns,tr.them.turns,(int)(tr.me.sum/n),(int)(tr.them.sum/n),
+            median,tr.ground*100/n,tr.otherGround*100/n,(int)(tr.relative/n),burstStart,tr.count);
+        Emit(path,gs,t,t,t,category,kill,weapon,victim,pov,metrics);
+    }
+    void impacts(const udtCuSnapshotMessage& s,const char* path,int gs,int pov,int delta){
+        if(!valid)return;
+        int t=s.ServerTimeMs;
+        for(u32 j=0;j<s.ChangedEntityCount;j++){
+            const auto* e=s.ChangedEntities[j];if(!e || e->eType!=13)continue;
+            if(e->event==50 && e->clientNum==pov){
+                rail=t;
+                if(delta<60 || s.PlayerState->weapon!=7)continue;
+                double best=30*30;int victim=-1;
+                double beam[3],length=0;
+                for(int k=0;k<3;k++){beam[k]=e->pos.trBase[k]-e->origin2[k];length+=beam[k]*beam[k];}
+                if(length<1)continue;
+                for(int i=0;i<64;i++){
+                    auto& p=players[i];if(i==pov||!p.seen||t-p.seen>100||!enemy(i))continue;
+                    double x=p.x-e->origin2[0],y=p.y-e->origin2[1],z=p.z+8-e->origin2[2];
+                    double along=(x*beam[0]+y*beam[1]+z*beam[2])/length;
+                    double d=x*x+y*y+z*z-along*along*length;
+                    if(along>=0 && along<=1.05 && d<best){victim=i;best=d;}
+                }
+                if(victim>=0)record(s,path,gs,pov,victim,"RAIL_HIT","railgun",0);
+            }
+            if(e->event==47 && e->weapon==5 && launch && t-launch<=2500 && e->number==rocketID && delta>=50 && e->otherEntityNum!=pov)
+                record(s,path,gs,pov,e->otherEntityNum,"ROCKET_HIT","rocket_direct",0);
+        }
+    }
+};
+
 class Scanner {
 public:
     Scanner(): _cu(NULL), _buffer(NULL), _pov(-1), _gameState(-1), _seqCount(0), _seqFirst(0), _seqLast(0) {}
@@ -185,11 +349,22 @@ public:
     }
 private:
     Highlights highlights{};
+    Scout scout{};
     void Analyze(udtCuMessageOutput& m, u32 proto) {
-        if(m.IsGameState && m.GameStateOrSnapshot.GameState) { FlushSequence(); highlights.reset(_cu); ++_gameState; _pov=m.GameStateOrSnapshot.GameState->ClientNumber; return; }
+        if(m.IsGameState && m.GameStateOrSnapshot.GameState) { FlushSequence(); highlights.reset(_cu); scout=Scout{};scout.roster(_cu); ++_gameState; _pov=m.GameStateOrSnapshot.GameState->ClientNumber; return; }
+        for(u32 j=0;j<m.CommandCount;j++){
+            const auto& c=m.Commands[j];
+            if(c.IsConfigString && c.ConfigStringIndex>=529 && c.ConfigStringIndex<593)
+                scout.teams[c.ConfigStringIndex-529]=Scout::field(Highlights::config(_cu,c.ConfigStringIndex),"t");
+        }
         const udtCuSnapshotMessage* snap=m.GameStateOrSnapshot.Snapshot;
         if(m.IsGameState || !snap) return;
         const s32 t=snap->ServerTimeMs;
+        int previousDamage=scout.damage;
+        bool wasLive=scout.live;
+        scout.update(_cu,*snap,_pov);
+        if(scout.live!=wasLive)FlushSequence();
+        scout.impacts(*snap,_path.c_str(),_gameState,_pov,scout.damage-previousDamage);
         highlights.snapshot(*snap,_pov);
         if(_seqCount && (t-_seqLast>3500 || t<_seqLast)) FlushSequence();
         u32 kills=0, rails=0; s32 lastVictim=-1; std::string weapons;
@@ -200,7 +375,8 @@ private:
             if(o.attacker!=_pov || _pov<0)continue;
             if(o.mod==udtMeanOfDeath::Lightning && (scanLG || scanPin)) highlights.lgKill(_path.c_str(),_gameState,_pov,o.target,t);
             const char* weapon=WeaponName(o.mod);
-            Emit(_path.c_str(),_gameState,t,t,t,"POV_KILL",1,weapon,o.target,_pov);
+            if(scout.valid)scout.record(*snap,_path.c_str(),_gameState,_pov,o.target,"POV_KILL",weapon,1);
+            else Emit(_path.c_str(),_gameState,t,t,t,"POV_KILL",1,weapon,o.target,_pov);
             ++kills; lastVictim=o.target;
             if(o.mod==udtMeanOfDeath::Railgun) ++rails;
             if(_seqWeapons.find(weapon)==std::string::npos) { if(!_seqWeapons.empty()) _seqWeapons += ";"; _seqWeapons += weapon; }
@@ -241,7 +417,7 @@ int main(int argc,char** argv) {
     if(argc<3) { fprintf(stderr,"usage: ql_frag_scan.exe <demo folder> <output.csv>\n"); return 2; }
     if(!udtSameVersion()) { fprintf(stderr,"UDT header/library version mismatch\n"); return 3; }
     fopen_s(&g_output,argv[2],"wb"); if(!g_output) { fprintf(stderr,"cannot open output CSV\n"); return 4; }
-    fprintf(g_output,"Demo,GameState,ServerTimeMs,StartServerTimeMs,EndServerTimeMs,Category,Kills,Weapon,VictimClient,POVClient\n");
+    fprintf(g_output,"Demo,GameState,ServerTimeMs,StartServerTimeMs,EndServerTimeMs,Category,Kills,Weapon,VictimClient,POVClient,Metrics\n");
     udtSetCrashHandler(&CrashCallback); udtInitLibrary(); Scanner scanner; if(!scanner.Init()) { fclose(g_output); return 5; }
     std::vector<std::string> files; FindDemos(argv[1],files);
     if(files.empty()) { fprintf(stderr,"No dm_91 demos found\n"); return 6; }
@@ -253,7 +429,7 @@ int main(int argc,char** argv) {
     if(argc>4)minimumKills=atoi(argv[4]);
     if(argc>5)minimumAccuracy=atoi(argv[5]);
     if(minimumKills<3 || minimumKills>10 || minimumAccuracy<30 || minimumAccuracy>100)return 10;
-    const bool legacy = scanClutch || scanLG || scanPin || argc<=3 || wants("POV_KILL") || wants("AIR_ROCKET") || wants("KILL_SEQUENCE");
+    const bool legacy = wants("SCOUT") || scanClutch || scanLG || scanPin || argc<=3 || wants("POV_KILL") || wants("AIR_ROCKET") || wants("KILL_SEQUENCE");
     udtMultiRailPatternArg rails = {};
     rails.MinKillCount = 2;
     udtFlickRailPatternArg flick = {};
