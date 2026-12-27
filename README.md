@@ -1,20 +1,18 @@
 # Demo Renderer
 
-A Windows terminal app that scans Quake Live `.dm_91` demos for event-based frag candidates and renders selected clips through WolfcamQL. It keeps a local completion checkpoint so interrupted batches resume at the next unfinished clip.
+A Windows terminal app that scans Quake Live `.dm_91` demos for frag candidates and renders selected clips through WolfcamQL. Render checkpoints let interrupted batches resume later.
 
-![Demo Renderer menu](screenshots/demo-renderer-menu.png)
+## Interface
 
-## Start
+The full-screen menu uses the arrow keys or `j`/`k` to move, Enter to open an option, and `q` to quit. It is built with [Bubble Tea](https://github.com/charmbracelet/bubbletea) and [Lip Gloss](https://github.com/charmbracelet/lipgloss).
 
-Run `demo-renderer.exe`. The menu offers:
+The menu offers:
 
-1. **Scan demos** — select multi-kill sequences, airborne rocket kills, multi-frag rail moments, or every POV kill.
-2. **Render clips** — cuts each queued time range, saves the cut demo under `candidate_demos`, then renders an MP4 under `rendered`.
-3. **Queue and render status** — see completed and remaining counts.
+1. **Scan demos** — choose multi-kill sequences, airborne rocket kills, multi-frag rail moments, or every POV kill.
+2. **Render clips** — choose a batch size and render preset, then resume anytime.
+3. **Queue and render status** — check completed and remaining clips.
 4. **Open folders** — open candidate, rendered, and log folders.
 5. **Edit settings** — open `config.json` in Notepad and reload it.
-
-Press Ctrl+C to stop the current batch. Completed clips remain checkpointed in `state.json`; start Render Clips again to continue. `candidate_queue.csv` can also be edited or replaced with another queue using its documented columns.
 
 ## Prerequisites
 
@@ -22,9 +20,17 @@ Press Ctrl+C to stop the current batch. Completed clips remain checkpointed in `
 - Quake Live demo files, normally `.dm_91`.
 - WolfcamQL installed.
 - FFmpeg available in the configured `ffmpeg_dir` or on PATH.
-- Go is only required to build from source. It is not required to run the executable.
+- Go 1.24 or newer is only required to build from source.
 
 On first run, the app creates a local `config.json` from built-in defaults. Edit it from the menu if your paths differ. `config.example.json` shows the available settings. Default output is 2560×1440 at 60 fps, H.264 CRF 18. Wolfcam runs hidden with audio device output disabled.
+
+## Render options
+
+Choose 20, 50, 100, all remaining clips, or a custom count. Presets include 1080p, 1440p/2K, and 4K UHD at 30 or 60 fps, plus custom width, height, and frame rate. Each preset has its own output folder and resume checkpoint.
+
+## Progress and resuming
+
+The app shows progress bars during scanning, demo cutting, and rendering. Scan progress shows demos processed; the active Wolfcam render uses an animated activity bar because Wolfcam does not report frame progress. Press Ctrl+C to stop a render batch. Completed clips stay checkpointed in `state.json`.
 
 ## Candidate limits
 
@@ -36,17 +42,12 @@ The scan reports POV obituary kills, airborne rockets, multi-frag rail moments, 
 go build -o demo-renderer.exe .
 ```
 
-## Credits
+## Credits and licenses
 
-- [Uber Demo Tools (UDT)](https://github.com/mightycow/uberdemotools) by its contributors provides demo parsing and cutting components. UDT is GPL-2.0; see `UDT_COPYING.txt` and `source/udt/COPYING.txt`.
-- [WolfcamQL](https://github.com/brugal/wolfcamql) by its contributors provides the demo playback and video rendering engine.
+- [Uber Demo Tools (UDT)](https://github.com/mightycow/uberdemotools) provides demo parsing and cutting components. UDT is GPL-2.0; see `UDT_COPYING.txt` and `source/udt/COPYING.txt`.
+- [WolfcamQL](https://github.com/brugal/wolfcamql) provides the demo playback and video rendering engine.
 - [FFmpeg](https://ffmpeg.org/) encodes the rendered MP4 video.
-- Quake Live demo format and game assets are © their respective owners; they are not included in this repository.
+- [Bubble Tea](https://github.com/charmbracelet/bubbletea) manages the full-screen keyboard interface; [Lip Gloss](https://github.com/charmbracelet/lipgloss) styles it.
+- Quake Live demo format and game assets are © their respective owners; they are not included here.
 
 The Demo Renderer Go app is MIT licensed. Third-party components retain their own licenses; see `THIRD_PARTY_NOTICES.txt`.
-
-The terminal uses progress bars during scanning, demo cutting, and rendering. Scan progress shows demos processed; the current Wolfcam render uses an animated activity bar because Wolfcam does not report frame progress.
-
-Before rendering, choose a batch size (20, 50, 100, all remaining, or a custom count) and a preset: 1080p 30/60, 1440p (2K) 30/60, 4K UHD 30/60, or custom width/height/fps. Outputs and resume checkpoints are kept separately by preset.
-
-The terminal menu uses [Charmbracelet Lip Gloss](https://github.com/charmbracelet/lipgloss) for its one-line hero, framed menu, and color styling.

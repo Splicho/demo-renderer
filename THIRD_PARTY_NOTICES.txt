@@ -1,3 +1,4 @@
 Demo Renderer source is MIT licensed. The bundled Uber Demo Tools (UDT) scanner, cutter and UDT DLL are third-party GPL-2.0 components; see UDT_COPYING.txt and source/udt/COPYING.txt.
 
-- [Lip Gloss](https://github.com/charmbracelet/lipgloss) by Charmbracelet provides terminal styling; see its MIT license in the upstream project.
+- Bubble Tea by Charmbracelet provides the full-screen terminal UI. See https://github.com/charmbracelet/bubbletea for its MIT license.
+- Lip Gloss by Charmbracelet provides terminal styling. See https://github.com/charmbracelet/lipgloss for its MIT license.

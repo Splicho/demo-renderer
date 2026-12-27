@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -57,14 +58,101 @@ const red = "\x1b[91m"
 const dim = "\x1b[90m"
 
 var (
-	heroStyle         = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("#28C5C5")).Padding(0, 1).Width(64)
-	heroTitleStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#65F0D0"))
-	heroSubtitleStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#9AA6B2"))
-	menuBoxStyle      = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("#38566B")).Padding(1, 2).Width(42)
-	menuNumberStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#101820")).Background(lipgloss.Color("#65F0D0")).Padding(0, 1)
-	menuItemStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("#E3E9EF"))
-	menuPromptStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#65F0D0"))
+	uiTitleStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#65F0D0"))
+	uiSubtitleStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#9AA6B2"))
+	uiPanelStyle    = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("#38566B")).Padding(1, 2)
+	uiSelectedStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#101820")).Background(lipgloss.Color("#65F0D0")).Padding(0, 1)
+	uiNormalStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#E3E9EF")).Padding(0, 1)
+	uiHelpStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("#8795A1"))
+	uiDetailStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#A9BBC5"))
 )
+
+type menuItem struct{ title, detail string }
+type menuModel struct {
+	cursor, width, height int
+	choice                string
+}
+
+var menuItems = []menuItem{
+	{"Scan demos", "Find multi-kills, airborne rockets, rail moments, and POV kills."},
+	{"Render clips", "Choose a batch size and render preset, then resume anytime."},
+	{"Queue and render status", "Review candidate count and completed render progress."},
+	{"Open folders", "Open the candidate, rendered, and log folders."},
+	{"Edit settings", "Update Quake Live, WolfcamQL, and FFmpeg paths."},
+	{"Exit", "Close Demo Renderer."},
+}
+
+func (m menuModel) Init() tea.Cmd { return nil }
+func (m menuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "up", "k":
+			m.cursor = (m.cursor + len(menuItems) - 1) % len(menuItems)
+		case "down", "j":
+			m.cursor = (m.cursor + 1) % len(menuItems)
+		case "1", "2", "3", "4", "5":
+			m.choice = msg.String()
+			if m.choice == "q" {
+				return m, tea.Quit
+			}
+			m.cursor = int(m.choice[0] - '1')
+			return m, tea.Quit
+		case "enter":
+			if m.cursor == len(menuItems)-1 {
+				m.choice = "q"
+			} else {
+				m.choice = strconv.Itoa(m.cursor + 1)
+			}
+			return m, tea.Quit
+		case "q", "esc", "ctrl+c":
+			m.choice = "q"
+			return m, tea.Quit
+		}
+	}
+	return m, nil
+}
+func (m menuModel) View() string {
+	if m.width < 1 {
+		m.width = 80
+	}
+	if m.height < 1 {
+		m.height = 24
+	}
+	frameWidth := min(70, max(34, m.width-10))
+	innerWidth := frameWidth - 4
+	title := lipgloss.JoinHorizontal(lipgloss.Center,
+		uiTitleStyle.Render("DEMO RENDERER"),
+		uiSubtitleStyle.Render("   /   QUAKE LIVE CLIP WORKFLOW"),
+	)
+	rows := make([]string, 0, len(menuItems))
+	for i, item := range menuItems {
+		prefix := "  "
+		style := uiNormalStyle
+		if i == m.cursor {
+			prefix = "› "
+			style = uiSelectedStyle
+		}
+		text := fmt.Sprintf("%s%d   %s", prefix, i+1, item.title)
+		rows = append(rows, style.Width(innerWidth-2).Render(text))
+	}
+	detail := uiDetailStyle.Width(innerWidth).Render(menuItems[m.cursor].detail)
+	panelContent := strings.Join(append(rows, "", detail), "\n")
+	panel := uiPanelStyle.Width(frameWidth).Render(panelContent)
+	help := uiHelpStyle.Render("↑/↓ or j/k move   •   enter select   •   q quit")
+	content := lipgloss.JoinVertical(lipgloss.Center, title, "", panel, "", help)
+	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, content)
+}
+func runMenu() (string, error) {
+	program := tea.NewProgram(menuModel{width: 80, height: 24}, tea.WithAltScreen())
+	result, err := program.Run()
+	if err != nil {
+		return "", err
+	}
+	return result.(menuModel).choice, nil
+}
 
 func main() {
 	stopCtx, _ = signal.NotifyContext(context.Background(), os.Interrupt)
@@ -84,10 +172,12 @@ func main() {
 		_ = os.MkdirAll(filepath.Join(root, d), 0755)
 	}
 	for {
-		clear()
-		printMenu()
-		fmt.Print("\n" + menuPromptStyle.Render("Choose") + ": ")
-		s := read()
+		s, err := runMenu()
+		if err != nil {
+			fmt.Println(red + "Terminal UI failed: " + err.Error() + reset)
+			pause()
+			return
+		}
 		switch strings.ToLower(s) {
 		case "1":
 			scan()
@@ -99,28 +189,11 @@ func main() {
 			openFolders()
 		case "5":
 			editSettings()
-		case "q":
+		case "q", "":
 			return
 		}
 		pause()
 	}
-}
-func clear() { fmt.Print("\x1b[2J\x1b[H") }
-func printMenu() {
-	title := lipgloss.JoinHorizontal(lipgloss.Left,
-		heroTitleStyle.Render("DEMO RENDERER"),
-		heroSubtitleStyle.Render("  /  Quake Live frag workflow"),
-	)
-	fmt.Println(heroStyle.Render(title))
-	items := []string{
-		menuNumberStyle.Render("01") + "  " + menuItemStyle.Render("Scan demos"),
-		menuNumberStyle.Render("02") + "  " + menuItemStyle.Render("Render clips"),
-		menuNumberStyle.Render("03") + "  " + menuItemStyle.Render("Queue and render status"),
-		menuNumberStyle.Render("04") + "  " + menuItemStyle.Render("Open folders"),
-		menuNumberStyle.Render("05") + "  " + menuItemStyle.Render("Edit settings"),
-		menuNumberStyle.Render(" Q ") + "  " + menuItemStyle.Render("Exit"),
-	}
-	fmt.Println(menuBoxStyle.Render(strings.Join(items, "\n")))
 }
 func progressBar(done, total, width int) string {
 	if total < 1 {
