@@ -2,6 +2,8 @@
 
 A Windows terminal app that scans Quake Live `.dm_91` demos for frag candidates and renders selected clips through WolfcamQL. Render checkpoints let interrupted batches resume later.
 
+![Demo Renderer full-screen menu](screenshots/demo-renderer-menu.png)
+
 ## Interface
 
 The full-screen menu uses the arrow keys or `j`/`k` to move, Enter to open an option, and `q` to quit. It is built with [Bubble Tea](https://github.com/charmbracelet/bubbletea) and [Lip Gloss](https://github.com/charmbracelet/lipgloss).
@@ -51,3 +53,4 @@ go build -o demo-renderer.exe .
 - Quake Live demo format and game assets are © their respective owners; they are not included here.
 
 The Demo Renderer Go app is MIT licensed. Third-party components retain their own licenses; see `THIRD_PARTY_NOTICES.txt`.
+
