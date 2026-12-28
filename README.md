@@ -34,9 +34,15 @@ After selecting a preset, press Enter for **Color only** or choose **2** for **C
 
 Depth mode requires a Wolfcam build with `mme_saveDepth` support and `ffprobe.exe` alongside FFmpeg. The app checks dimensions, frame rate and frame count before marking a pair complete. Paired renders have separate checkpoints, so you can select depth after a color-only batch without overwriting earlier clips.
 
+## Workshop maps and duplicate clips
+
+Rendering uses Wolfcam Workshop search mode 2 and disables automatic downloads for the capture process. Referenced Workshop packages can override base assets. The renderer reuses local packages from Wolfcam's workshop folder and previous render homes. If a map is missing, install its PK3 under `WolfcamQL/workshop/<item-id>/` and resume. Wolfcam's console log in the failed render folder identifies the missing map.
+
+When several filters select the same demo, game state and time window, the renderer counts that cut once. It recognizes completed copies under any of those filter IDs at the selected preset and layer setting. Existing CSV files and completed videos stay intact.
+
 ## Progress and resuming
 
-Scanning now uses a centered Bubble Tea screen with a live Charmbracelet Bubbles progress bar. Queue progress uses the same component. Demo cutting uses an animated loading bar, and the render bar compares FFmpeg frame counts with the actual duration between the first and last snapshots in the cut. Keep the bundled tools/frag_scan.exe and tools/UDT.dll together when upgrading. Each render uses a separate Wolfcam home folder with an empty gameend.cfg so a match-end pause cannot interrupt capture. Your installed settings stay intact. Elapsed time includes loading and encoding. After two minutes without new frames or file growth in either layer, the app logs the stall and leaves the clip pending. It continues within the selected batch limit and pauses on a second consecutive stall or an encoder error. Older installations should update `ffmpeg_dir` if it points to the 2013 Wolf Whisperer encoder. Press Ctrl+C to stop a render batch. Completed clips stay checkpointed in `state.json`.
+Scanning now uses a centered Bubble Tea screen with a live Charmbracelet Bubbles progress bar. Queue progress uses the same component. Demo cutting uses an animated loading bar, and the render bar compares FFmpeg frame counts with the actual duration between the first and last snapshots in the cut. Keep the bundled tools/frag_scan.exe and tools/UDT.dll together when upgrading. Each render uses a separate Wolfcam home folder with an empty gameend.cfg so a match-end pause cannot interrupt capture. Your installed settings stay intact. Elapsed time includes loading and encoding. A map load failure skips the remaining clips from that demo for this run. Wolfcam has 45 seconds to start FFmpeg. After two minutes without new frames or file growth in either layer, the app logs the stall and leaves the clip pending. It continues within the selected batch limit and pauses on a second consecutive stall or an encoder error. Older installations should update `ffmpeg_dir` if it points to the 2013 Wolf Whisperer encoder. Press Ctrl+C to stop a render batch. Completed clips stay checkpointed in `state.json`.
 
 ## Scan demos
 

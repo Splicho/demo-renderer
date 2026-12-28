@@ -415,9 +415,9 @@ func shortlist(items []Candidate, q quality) ([]Candidate, error) {
 		if skip {
 			continue
 		}
-		if len(out) > 0 && q.flags[3] {
+		if len(out) > 0 {
 			a := &out[len(out)-1]
-			if a.Demo == c.Demo && a.Game == c.Game && c.Start < a.End-6 {
+			if a.Demo == c.Demo && a.Game == c.Game && ((c.Start == a.Start && c.End == a.End) || (q.flags[3] && c.Start < a.End-6)) {
 				start, end := a.Start, max(c.End, a.End)
 				tags := a.Category
 				if !strings.Contains("+"+tags+"+", "+"+c.Category+"+") {

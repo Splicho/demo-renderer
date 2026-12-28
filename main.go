@@ -709,6 +709,37 @@ func saveState(s State) error {
 	}
 	return os.Rename(tmp, statePath())
 }
+
+// Render one file per identical window even for queues saved with merging disabled.
+func uniqueCuts(items []Candidate, s State, depth bool) []Candidate {
+	type window struct {
+		demo, game string
+		start, end float64
+	}
+	seen := map[window]int{}
+	out := make([]Candidate, 0, len(items))
+	for _, c := range items {
+		k := window{strings.ToLower(filepath.Clean(c.Demo)), c.Game, c.Start, c.End}
+		if i, ok := seen[k]; ok {
+			a := &out[i]
+			tags := a.Category
+			for _, tag := range strings.Split(c.Category, "+") {
+				if !strings.Contains("+"+tags+"+", "+"+tag+"+") {
+					tags += "+" + tag
+				}
+			}
+			if complete(s, c, depth) && !complete(s, *a, depth) {
+				*a = c
+			}
+			a.Category = tags
+			continue
+		}
+		seen[k] = len(out)
+		out = append(out, c)
+	}
+	return out
+}
+
 func render() {
 	var stop context.CancelFunc
 	stopCtx, stop = signal.NotifyContext(context.Background(), os.Interrupt)
@@ -750,6 +781,7 @@ func render() {
 	default:
 		return
 	}
+	items = uniqueCuts(items, s, depth)
 	outputDir := renderOutputDir(depth)
 	done := 0
 	for _, c := range items {
@@ -770,6 +802,8 @@ func render() {
 	read()
 	attempted, stalled := 0, 0
 	previousStall := false
+	unavailable := map[string]bool{}
+	missing := 0
 	for i, c := range items {
 		if attempted >= batchSize {
 			break
@@ -783,6 +817,10 @@ func render() {
 			continue
 		}
 		fmt.Printf("\r%sQueue %s %d/%d clips complete%s\n", cyan, progressBar(done, len(items), 48), done, len(items), reset)
+		if unavailable[c.Demo] {
+			missing++
+			continue
+		}
 		src := c.Demo
 		if !filepath.IsAbs(src) {
 			src = filepath.Join(cfg.DemoFolder, src)
@@ -843,6 +881,12 @@ func render() {
 				return
 			}
 			logFailure(name, x)
+			if errors.Is(x, errMissingMap) {
+				unavailable[c.Demo] = true
+				missing++
+				fmt.Println(yellow + x.Error() + ". Leaving this demo pending and continuing." + reset)
+				continue
+			}
 			if errors.Is(x, errStalled) && !previousStall {
 				previousStall = true
 				stalled++
@@ -865,6 +909,9 @@ func render() {
 		}
 	}
 	fmt.Printf("%sQueue %s %d/%d clips complete%s\n", green, progressBar(done, len(items), 48), done, len(items), reset)
+	if missing > 0 {
+		fmt.Printf("%d clips pending due to missing maps. See logs/render-errors.log.\n", missing)
+	}
 	if stalled > 0 {
 		fmt.Printf("Batch finished with %d stalled clip(s) pending. See logs/render-errors.log.\n", stalled)
 		return
@@ -891,7 +938,8 @@ func runWithLoadingBar(label string, work func() error) error {
 	}
 }
 
-var errStalled = errors.New("no new frames or video data for two minutes")
+var errMissingMap = errors.New("Wolfcam could not load map")
+var errStalled = errors.New("render stalled")
 
 func renderOne(wolf, cut, out string, requested int, depth bool) error {
 	// Older scanners open their second argument for writing. Keep the demo out of that slot.
@@ -908,6 +956,9 @@ func renderOne(wolf, cut, out string, requested int, depth bool) error {
 	name := fmt.Sprintf("dr_%x", time.Now().UnixNano())
 	home := filepath.Join(cfg.WolfcamFolder, name)
 	if err := os.Mkdir(home, 0755); err != nil {
+		return err
+	}
+	if err := stageWorkshops(home); err != nil {
 		return err
 	}
 	game := filepath.Join(home, "wolfcam-ql")
@@ -942,7 +993,7 @@ func renderOne(wolf, cut, out string, requested int, depth bool) error {
 	}
 	ctx, cancel := context.WithCancel(stopCtx)
 	defer cancel()
-	args := []string{"+set", "fs_homepath", name, "+set", "s_useopenal", "0", "+set", "s_sdlWindowsForceDirectSound", "1", "+set", "cl_aviFrameRate", strconv.Itoa(cfg.FPS), "+set", "r_mode", "-1", "+set", "r_customWidth", strconv.Itoa(cfg.Width), "+set", "r_customHeight", strconv.Itoa(cfg.Height), "+set", "r_useFbo", "1", "+set", "cl_demoFileCheckSystem", "1", "+set", "quitdemo", "stopvideo; quit", "+set", "nextdemo", "vstr quitdemo", "+demo", name + ".dm_91"}
+	args := []string{"+set", "fs_homepath", name, "+set", "fs_searchWorkshops", "2", "+set", "cl_downloadWorkshops", "0", "+set", "logfile", "2", "+set", "s_useopenal", "0", "+set", "s_sdlWindowsForceDirectSound", "1", "+set", "cl_aviFrameRate", strconv.Itoa(cfg.FPS), "+set", "r_mode", "-1", "+set", "r_customWidth", strconv.Itoa(cfg.Width), "+set", "r_customHeight", strconv.Itoa(cfg.Height), "+set", "r_useFbo", "1", "+set", "cl_demoFileCheckSystem", "1", "+set", "quitdemo", "stopvideo; quit", "+set", "nextdemo", "vstr quitdemo", "+demo", name + ".dm_91"}
 	cmd := exec.CommandContext(ctx, wolf, args...)
 	cmd.Dir = cfg.WolfcamFolder
 	cmd.Stdout = io.Discard
@@ -1060,6 +1111,24 @@ func renderOne(wolf, cut, out string, requested int, depth bool) error {
 			return nil
 		case <-ticker.C:
 			data, _ := os.ReadFile(logPath)
+			if len(data) == 0 {
+				console := filepath.Join(game, "qconsole.log")
+				raw, _ := os.ReadFile(console)
+				const marker = "ERROR: CM_LoadMap(): Couldn't load "
+				if _, tail, ok := strings.Cut(string(raw), marker); ok {
+					path, _, _ := strings.Cut(tail, "\n")
+					cancel()
+					<-wait
+					return fmt.Errorf("%w %s (Wolfcam log: %s)", errMissingMap, strings.TrimSpace(path), console)
+				}
+				if time.Since(start) > 45*time.Second {
+					cancel()
+					<-wait
+					return fmt.Errorf("Wolfcam did not start encoding in 45s (see %s): %w", console, errStalled)
+				}
+				fmt.Printf("\r\x1b[2KLoading Wolfcam %s %s", movingBar(int(time.Since(start).Seconds()), 28, 5), time.Since(start).Round(time.Second))
+				continue
+			}
 			log := string(data)
 			reason := ""
 			if depth {
@@ -1099,7 +1168,7 @@ func renderOne(wolf, cut, out string, requested int, depth bool) error {
 			if reason == "" && time.Since(lastChange) > 2*time.Minute {
 				cancel()
 				<-wait
-				return fmt.Errorf("%w (FFmpeg log: %s)", errStalled, logPath)
+				return fmt.Errorf("%w for two minutes (FFmpeg log: %s)", errStalled, logPath)
 			}
 			if reason == "" && float64(frames) > (seconds+3)*float64(cfg.FPS) {
 				reason = "Encoded video exceeded the requested clip length"
@@ -1164,10 +1233,13 @@ func status() {
 	s := loadState()
 	paired := 0
 	done := 0
-	for _, c := range items {
+	for _, c := range uniqueCuts(items, s, true) {
 		if complete(s, c, true) {
 			paired++
 		}
+	}
+	items = uniqueCuts(items, s, false)
+	for _, c := range items {
 		if complete(s, c, false) {
 			done++
 		}
@@ -1355,4 +1427,35 @@ func (m picker) View() string {
 		body = uiPanelStyle.Render(body)
 	}
 	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, body)
+}
+
+// Mount local workshop packages in the isolated home without changing Wolfcam settings.
+func stageWorkshops(home string) error {
+	prior, _ := filepath.Glob(filepath.Join(cfg.WolfcamFolder, "dr_*", "workshop"))
+	sources := []string{filepath.Join(cfg.WolfcamFolder, "workshop")}
+	for i := len(prior) - 1; i >= 0; i-- {
+		sources = append(sources, prior[i])
+	}
+	for _, dir := range sources {
+		packages, _ := filepath.Glob(filepath.Join(dir, "*", "*.pk3"))
+		for _, src := range packages {
+			id := filepath.Base(filepath.Dir(src))
+			if _, err := strconv.ParseUint(id, 10, 64); err != nil {
+				continue
+			}
+			dst := filepath.Join(home, "workshop", id, filepath.Base(src))
+			if _, err := os.Stat(dst); err == nil {
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+				return err
+			}
+			if err := os.Link(src, dst); err != nil {
+				if err := copyFile(src, dst); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
