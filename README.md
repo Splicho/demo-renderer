@@ -38,7 +38,7 @@ Depth mode requires a Wolfcam build with `mme_saveDepth` support and `ffprobe.ex
 
 Rendering uses Wolfcam Workshop search mode 2 and disables automatic downloads for the capture process. Referenced Workshop packages can override base assets. The renderer reuses local packages from Wolfcam's workshop folder and previous render homes. If a map is missing, install its PK3 under `WolfcamQL/workshop/<item-id>/` and resume. Wolfcam's console log in the failed render folder identifies the missing map.
 
-When several filters select the same demo, game state and time window, the renderer counts that cut once. It recognizes completed copies under any of those filter IDs at the selected preset and layer setting. Existing CSV files and completed videos stay intact.
+The scanner and renderer combine identical cuts and single hits with matching demo, game state, impact time and evidence. For example, AIR_DIRECT and MID_AIR on the same rocket keep both tags, the highest score and the longer lead-in. This also applies when you disable merging overlapping fights. It recognizes completed copies under any of those filter IDs at the selected preset and layer setting. Existing CSV files and completed videos stay intact.
 
 ## Progress and resuming
 

@@ -710,34 +710,53 @@ func saveState(s State) error {
 	return os.Rename(tmp, statePath())
 }
 
-// Render one file per identical window even for queues saved with merging disabled.
-func uniqueCuts(items []Candidate, s State, depth bool) []Candidate {
-	type window struct {
-		demo, game string
-		start, end float64
-	}
-	seen := map[window]int{}
-	out := make([]Candidate, 0, len(items))
-	for _, c := range items {
-		k := window{strings.ToLower(filepath.Clean(c.Demo)), c.Game, c.Start, c.End}
-		if i, ok := seen[k]; ok {
-			a := &out[i]
-			tags := a.Category
-			for _, tag := range strings.Split(c.Category, "+") {
-				if !strings.Contains("+"+tags+"+", "+"+tag+"+") {
-					tags += "+" + tag
-				}
-			}
-			if complete(s, c, depth) && !complete(s, *a, depth) {
-				*a = c
-			}
-			a.Category = tags
-			continue
+func mergeTags(tags, extra string) string {
+	for _, tag := range strings.Split(extra, "+") {
+		if tag != "" && !strings.Contains("+"+tags+"+", "+"+tag+"+") {
+			tags += "+" + tag
 		}
-		seen[k] = len(out)
-		out = append(out, c)
 	}
-	return out
+	return tags
+}
+
+// All single-hit detectors add the same five seconds after impact, but some
+// begin at launch or burst start. Match their evidence before comparing cuts.
+func uniqueCuts(items []Candidate, s State, depth bool) []Candidate {
+	type key struct {
+		demo, game, evidence string
+		start, end           float64
+	}
+	for _, byHit := range []bool{true, false} {
+		seen := map[key]int{}
+		out := make([]Candidate, 0, len(items))
+		for _, c := range items {
+			k := key{demo: strings.ToLower(filepath.Clean(c.Demo)), game: c.Game, start: c.Start, end: c.End}
+			if byHit {
+				if c.Evidence == "" || c.Kills > 1 {
+					out = append(out, c)
+					continue
+				}
+				k.start = 0
+				k.evidence = c.Evidence
+			}
+			if i, ok := seen[k]; ok {
+				a := &out[i]
+				tags := mergeTags(a.Category, c.Category)
+				score, kills := max(a.Score, c.Score), max(a.Kills, c.Kills)
+				// Keep an existing completed ID, even if its lead-in is shorter.
+				doneA, doneC := complete(s, *a, depth), complete(s, c, depth)
+				if (doneC && !doneA) || (doneA == doneC && c.Start < a.Start) {
+					*a = c
+				}
+				a.Category, a.Score, a.Kills = tags, score, kills
+				continue
+			}
+			seen[k] = len(out)
+			out = append(out, c)
+		}
+		items = out
+	}
+	return items
 }
 
 func render() {

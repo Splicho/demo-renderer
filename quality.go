@@ -383,6 +383,7 @@ func history() ([]interval, error) {
 	return past, os.Rename(file+".tmp", file)
 }
 func shortlist(items []Candidate, q quality) ([]Candidate, error) {
+	items = uniqueCuts(items, State{}, false)
 	past, e := history()
 	if e != nil {
 		return nil, e
@@ -415,14 +416,11 @@ func shortlist(items []Candidate, q quality) ([]Candidate, error) {
 		if skip {
 			continue
 		}
-		if len(out) > 0 {
+		if q.flags[3] && len(out) > 0 {
 			a := &out[len(out)-1]
-			if a.Demo == c.Demo && a.Game == c.Game && ((c.Start == a.Start && c.End == a.End) || (q.flags[3] && c.Start < a.End-6)) {
+			if a.Demo == c.Demo && a.Game == c.Game && c.Start < a.End-6 {
 				start, end := a.Start, max(c.End, a.End)
-				tags := a.Category
-				if !strings.Contains("+"+tags+"+", "+"+c.Category+"+") {
-					tags += "+" + c.Category
-				}
+				tags := mergeTags(a.Category, c.Category)
 				kills := max(c.Kills, a.Kills)
 				if c.Score > a.Score {
 					*a = c
