@@ -36,7 +36,7 @@ Depth mode requires a Wolfcam build with `mme_saveDepth` support and `ffprobe.ex
 
 ## Progress and resuming
 
-Scanning now uses a centered Bubble Tea screen with a live Charmbracelet Bubbles progress bar. Queue progress uses the same component. Demo cutting uses an animated loading bar, and the render bar compares FFmpeg frame counts with the requested duration. Elapsed time includes loading and encoding. The batch pauses on encoder errors or two minutes without new frames or file growth. Older installations should update `ffmpeg_dir` if it points to the 2013 Wolf Whisperer encoder. Press Ctrl+C to stop a render batch. Completed clips stay checkpointed in `state.json`.
+Scanning now uses a centered Bubble Tea screen with a live Charmbracelet Bubbles progress bar. Queue progress uses the same component. Demo cutting uses an animated loading bar, and the render bar compares FFmpeg frame counts with the actual duration between the first and last snapshots in the cut. Keep the bundled tools/frag_scan.exe and tools/UDT.dll together when upgrading. Each render uses a separate Wolfcam home folder with an empty gameend.cfg so a match-end pause cannot interrupt capture. Your installed settings stay intact. Elapsed time includes loading and encoding. After two minutes without new frames or file growth in either layer, the app logs the stall and leaves the clip pending. It continues within the selected batch limit and pauses on a second consecutive stall or an encoder error. Older installations should update `ffmpeg_dir` if it points to the 2013 Wolf Whisperer encoder. Press Ctrl+C to stop a render batch. Completed clips stay checkpointed in `state.json`.
 
 ## Scan demos
 

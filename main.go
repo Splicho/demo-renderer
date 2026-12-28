@@ -768,7 +768,8 @@ func render() {
 	}
 	fmt.Printf("\nQueue: %d clips • completed at this preset: %d • this run: %d • output: %s\nPress Ctrl+C to stop; completed clips stay checkpointed. Enter to start: ", len(items), done, batchSize, outputDir)
 	read()
-	attempted := 0
+	attempted, stalled := 0, 0
+	previousStall := false
 	for i, c := range items {
 		if attempted >= batchSize {
 			break
@@ -841,10 +842,17 @@ func render() {
 				fmt.Println("Stopped. Clip remains pending.")
 				return
 			}
-			fmt.Println(red + "Batch paused. " + x.Error() + reset)
 			logFailure(name, x)
+			if errors.Is(x, errStalled) && !previousStall {
+				previousStall = true
+				stalled++
+				fmt.Println(yellow + "Clip stalled and remains pending. " + x.Error() + reset)
+				continue
+			}
+			fmt.Println(red + "Batch paused. " + x.Error() + reset)
 			return
 		}
+		previousStall = false
 		s.Done[key] = out
 		done++
 		if x := saveState(s); x != nil {
@@ -857,6 +865,10 @@ func render() {
 		}
 	}
 	fmt.Printf("%sQueue %s %d/%d clips complete%s\n", green, progressBar(done, len(items), 48), done, len(items), reset)
+	if stalled > 0 {
+		fmt.Printf("Batch finished with %d stalled clip(s) pending. See logs/render-errors.log.\n", stalled)
+		return
+	}
 	fmt.Println(green + "Render queue finished. Completed items will be skipped next time." + reset)
 }
 func runWithLoadingBar(label string, work func() error) error {
@@ -878,12 +890,38 @@ func runWithLoadingBar(label string, work func() error) error {
 		}
 	}
 }
-func renderOne(wolf, cut, out string, seconds int, depth bool) error {
+
+var errStalled = errors.New("no new frames or video data for two minutes")
+
+func renderOne(wolf, cut, out string, requested int, depth bool) error {
+	// Older scanners open their second argument for writing. Keep the demo out of that slot.
+	raw, err := exec.CommandContext(stopCtx, filepath.Join(root, cfg.Scanner), "--span-ms", "NUL", cut).Output()
+	var first, last int
+	if _, e := fmt.Sscan(string(raw), &first, &last); err != nil || e != nil || last <= first || last-first > (requested+1)*1000 {
+		return errors.New("Cannot measure cut snapshots. Check tools/frag_scan.exe and UDT.dll")
+	}
+	seconds := float64(last-first) / 1000
+	if seconds < float64(requested)-0.5 {
+		fmt.Printf("Cut contains %.3fs of the requested %ds. Validating against recorded snapshots.\n", seconds, requested)
+	}
+	// A separate home takes precedence over installed configs and isolates the PID file.
 	name := fmt.Sprintf("dr_%x", time.Now().UnixNano())
-	demoDir := filepath.Join(cfg.WolfcamFolder, "wolfcam-ql", "demos")
-	videoDir := filepath.Join(cfg.WolfcamFolder, "videos")
-	_ = os.MkdirAll(demoDir, 0755)
-	_ = os.MkdirAll(videoDir, 0755)
+	home := filepath.Join(cfg.WolfcamFolder, name)
+	if err := os.Mkdir(home, 0755); err != nil {
+		return err
+	}
+	game := filepath.Join(home, "wolfcam-ql")
+	demoDir := filepath.Join(game, "demos")
+	videoDir := filepath.Join(home, "videos")
+	if err := os.MkdirAll(demoDir, 0755); err != nil {
+		return err
+	}
+	if err := os.Mkdir(videoDir, 0755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(game, "gameend.cfg"), []byte("// Continue recording through intermission.\n"), 0644); err != nil {
+		return err
+	}
 	stage := filepath.Join(demoDir, name+".dm_91")
 	if e := copyFile(cut, stage); e != nil {
 		return e
@@ -893,18 +931,7 @@ func renderOne(wolf, cut, out string, seconds int, depth bool) error {
 	logPath := filepath.Join(videoDir, name+"-ffmpeg.log")
 	depthLog := filepath.Join(videoDir, name+"-depth-ffmpeg.log")
 	depthVideo := depthFile(video)
-	commands := filepath.Join(cfg.WolfcamFolder, "wolfcam-ql", "commandsRecord.cfg")
-	old, oldErr := os.ReadFile(commands)
-	if oldErr != nil && !os.IsNotExist(oldErr) {
-		return oldErr
-	}
-	defer func() {
-		if oldErr == nil {
-			_ = os.WriteFile(commands, old, 0644)
-		} else {
-			_ = os.Remove(commands)
-		}
-	}()
+	commands := filepath.Join(game, "commandsRecord.cfg")
 	depthMode := 0
 	if depth {
 		depthMode = 1
@@ -915,7 +942,7 @@ func renderOne(wolf, cut, out string, seconds int, depth bool) error {
 	}
 	ctx, cancel := context.WithCancel(stopCtx)
 	defer cancel()
-	args := []string{"+set", "fs_homepath", ".", "+set", "s_useopenal", "0", "+set", "s_sdlWindowsForceDirectSound", "1", "+set", "cl_aviFrameRate", strconv.Itoa(cfg.FPS), "+set", "r_mode", "-1", "+set", "r_customWidth", strconv.Itoa(cfg.Width), "+set", "r_customHeight", strconv.Itoa(cfg.Height), "+set", "r_useFbo", "1", "+set", "cl_demoFileCheckSystem", "1", "+set", "quitdemo", "stopvideo; quit", "+set", "nextdemo", "vstr quitdemo", "+demo", name + ".dm_91"}
+	args := []string{"+set", "fs_homepath", name, "+set", "s_useopenal", "0", "+set", "s_sdlWindowsForceDirectSound", "1", "+set", "cl_aviFrameRate", strconv.Itoa(cfg.FPS), "+set", "r_mode", "-1", "+set", "r_customWidth", strconv.Itoa(cfg.Width), "+set", "r_customHeight", strconv.Itoa(cfg.Height), "+set", "r_useFbo", "1", "+set", "cl_demoFileCheckSystem", "1", "+set", "quitdemo", "stopvideo; quit", "+set", "nextdemo", "vstr quitdemo", "+demo", name + ".dm_91"}
 	cmd := exec.CommandContext(ctx, wolf, args...)
 	cmd.Dir = cfg.WolfcamFolder
 	cmd.Stdout = io.Discard
@@ -933,7 +960,8 @@ func renderOne(wolf, cut, out string, seconds int, depth bool) error {
 	}
 	start := time.Now()
 	lastChange := start
-	var lastSize int64 = -1
+	var lastSize, lastDepthSize int64 = -1, -1
+	depthFrames := 0
 	frames := 0
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -1027,6 +1055,7 @@ func renderOne(wolf, cut, out string, seconds int, depth bool) error {
 				fmt.Println("\r\x1b[2K" + yellow + "Wolfcam exited with 0xc0000005. Recovered the completed MP4." + reset)
 			} else {
 				os.Remove(logPath)
+				_ = os.RemoveAll(home)
 			}
 			return nil
 		case <-ticker.C:
@@ -1036,6 +1065,17 @@ func renderOne(wolf, cut, out string, seconds int, depth bool) error {
 			if depth {
 				second, _ := os.ReadFile(depthLog)
 				layerLog := string(second)
+				if i := strings.LastIndex(layerLog, "frame="); i >= 0 {
+					var n int
+					if _, err := fmt.Sscanf(layerLog[i+6:], "%d", &n); err == nil && n > depthFrames {
+						depthFrames = n
+						lastChange = time.Now()
+					}
+				}
+				if st, err := os.Stat(depthVideo); err == nil && st.Size() > lastDepthSize {
+					lastDepthSize = st.Size()
+					lastChange = time.Now()
+				}
 				if strings.Contains(layerLog, "Conversion failed!") || strings.Contains(layerLog, "Unknown encoder") || strings.Contains(layerLog, "Error opening output") {
 					reason = "Depth encoding failed. Check " + depthLog
 				}
@@ -1057,9 +1097,11 @@ func renderOne(wolf, cut, out string, seconds int, depth bool) error {
 				lastChange = time.Now()
 			}
 			if reason == "" && time.Since(lastChange) > 2*time.Minute {
-				reason = "No new frames or video data for two minutes"
+				cancel()
+				<-wait
+				return fmt.Errorf("%w (FFmpeg log: %s)", errStalled, logPath)
 			}
-			if reason == "" && frames > (seconds+3)*cfg.FPS {
+			if reason == "" && float64(frames) > (seconds+3)*float64(cfg.FPS) {
 				reason = "Encoded video exceeded the requested clip length"
 			}
 			if reason != "" {
@@ -1067,7 +1109,7 @@ func renderOne(wolf, cut, out string, seconds int, depth bool) error {
 				<-wait
 				return fail(reason)
 			}
-			fmt.Printf("\r\x1b[2KEncoding %s %.1f/%ds  elapsed %s", progressBar(frames, seconds*cfg.FPS, 28), float64(frames)/float64(cfg.FPS), seconds, time.Since(start).Round(time.Second))
+			fmt.Printf("\r\x1b[2KEncoding %s %.1f/%.1fs  elapsed %s", progressBar(frames, int(math.Round(seconds*float64(cfg.FPS))), 28), float64(frames)/float64(cfg.FPS), seconds, time.Since(start).Round(time.Second))
 		}
 	}
 }
@@ -1149,7 +1191,7 @@ func editSettings() {
 	fmt.Println(green + "Settings reloaded." + reset)
 }
 
-func checkClip(ctx context.Context, path, video string, seconds int, strict, requireAudio bool) (int, error) {
+func checkClip(ctx context.Context, path, video string, seconds float64, strict, requireAudio bool) (int, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	raw, err := exec.CommandContext(probeCtx, path, "-v", "error", "-show_entries", "stream=codec_name,width,height,avg_frame_rate,duration,nb_frames", "-of", "json", video).Output()
@@ -1169,10 +1211,10 @@ func checkClip(ctx context.Context, path, video string, seconds int, strict, req
 	picture, sound := false, false
 	for _, stream := range data.Streams {
 		duration, e := strconv.ParseFloat(stream.Duration, 64)
-		if e != nil || !(duration > 0 && duration <= float64(seconds+3)) {
+		if e != nil || !(duration > 0 && duration <= seconds+3) {
 			continue
 		}
-		if strict && math.Abs(duration-float64(seconds)) > 0.5 {
+		if strict && math.Abs(duration-seconds) > 0.5 {
 			continue
 		}
 		if stream.Codec == "aac" {

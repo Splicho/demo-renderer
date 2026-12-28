@@ -328,7 +328,8 @@ public:
         udtCuSetMessageCallback(_cu, &MessageCallback);
         _buffer=(u8*)malloc(ID_MAX_MSG_LENGTH); return _buffer != NULL;
     }
-    bool Process(const char* path) {
+    bool Process(const char* path, bool spanOnly=false) {
+        s32 first=-1,last=-1;
         FILE* f=NULL; if(fopen_s(&f,path,"rb")!=0 || !f) { fprintf(stderr,"cannot open %s\n",path); return false; }
         _path=path; _pov=-1; _gameState=-1; _seqCount=0; _seqWeapons.clear(); _seqFirst=0; _seqLast=0;
         u32 protocol=udtGetProtocolByFilePath(path);
@@ -343,7 +344,17 @@ public:
             in.Buffer=_buffer;
             err=udtCuParseMessage(_cu,&out,&keepGoing,&in);
             if(err!=udtErrorCode::None) { ok=false; break; }
-            if(keepGoing) Analyze(out,protocol);
+            if(keepGoing && !spanOnly) Analyze(out,protocol);
+            if(keepGoing && spanOnly && !out.IsGameState && out.GameStateOrSnapshot.Snapshot) {
+                last=out.GameStateOrSnapshot.Snapshot->ServerTimeMs;
+                if(first<0) first=last;
+            }
+        }
+        if(spanOnly) {
+            fclose(f);
+            if(!ok || first<0 || last<=first) return false;
+            printf("%d %d\n",first,last);
+            return true;
         }
         FlushSequence(); fclose(f); ++g_files; return ok;
     }
@@ -416,6 +427,12 @@ static void FindDemos(const std::string& folder, std::vector<std::string>& files
 int main(int argc,char** argv) {
     if(argc<3) { fprintf(stderr,"usage: ql_frag_scan.exe <demo folder> <output.csv>\n"); return 2; }
     if(!udtSameVersion()) { fprintf(stderr,"UDT header/library version mismatch\n"); return 3; }
+    if(argc==4 && !strcmp(argv[1],"--span-ms") && !strcmp(argv[2],"NUL")) {
+        udtSetCrashHandler(&CrashCallback);
+        udtInitLibrary();
+        Scanner scanner;
+        return scanner.Init() && scanner.Process(argv[3],true) ? 0 : 5;
+    }
     fopen_s(&g_output,argv[2],"wb"); if(!g_output) { fprintf(stderr,"cannot open output CSV\n"); return 4; }
     fprintf(g_output,"Demo,GameState,ServerTimeMs,StartServerTimeMs,EndServerTimeMs,Category,Kills,Weapon,VictimClient,POVClient,Metrics\n");
     udtSetCrashHandler(&CrashCallback); udtInitLibrary(); Scanner scanner; if(!scanner.Init()) { fclose(g_output); return 5; }
